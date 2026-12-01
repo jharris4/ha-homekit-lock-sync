@@ -95,6 +95,9 @@ python3.14 -m venv .venv
    If it warns that the store could not be read, give Terminal (or the app it runs in) Full Disk Access in System Settings → Privacy & Security.
 
 6. Add each lock with "Add lock": pick it from the list, or choose "Enter manually" (or skip step 5) and type its name in Apple Home. Then check its name in Home Assistant, which makes the entity ids, and optionally pick existing helpers to keep using. The last step, "Reachability check", asks which lock on the Thread network it is (see below); the match is chosen for you when the script sent the lock's device id, or when its model is the only one of its kind, and "No reachability check" is always offered.
+
+   Then check that no voice assistant can reach the Apple-facing entities. When an assistant has "Expose new entities" on (Settings → Voice assistants), Home Assistant exposes new switches and lights to it as they are created, and `switch.hkls_<door>_unlock` would then let a voice command unlock the door. Under Settings → Voice assistants → Expose, turn exposure off for every `switch.hkls_…` and `light.hkls_…` entity, for each assistant listed. The two `light.hkls_…` dimmers appear in step 4, the switches with each lock. Home Assistant does not expose a lock by default, as a security device, but these switches are not classed as one; whether to expose the lock entity itself is up to you.
+
 7. Restart Home Assistant (or reload the bridge) so HomeKit Bridge shares the new entities. Check that they appear in Apple Home. They land in the bridge's default room; moving them all into one room (a "Locks" room, say) keeps the scenes in that room too.
 8. On the Mac, run the script. It is a dry run unless given `--apply`, and every run sends the list of locks again:
 
@@ -118,7 +121,7 @@ Requirements:
 
 ## Updating
 
-1. Install the update from Settings → Updates when the Marketplace offers one, or copy the new `custom_components/homekit_lock_sync/` over the old one by hand. Then restart Home Assistant (a reload does not load new code; after a Marketplace update, a repair under Settings → System → Repairs offers the restart). If the update adds Apple-facing entities, HomeKit Bridge shares them at that restart; move them to the room of the others in Apple Home.
+1. Install the update from Settings → Updates when the Marketplace offers one, or copy the new `custom_components/homekit_lock_sync/` over the old one by hand. Then restart Home Assistant (a reload does not load new code; after a Marketplace update, a repair under Settings → System → Repairs offers the restart). If the update adds Apple-facing entities, HomeKit Bridge shares them at that restart; move them to the room of the others in Apple Home. Turn their voice exposure off too (Setting up, step 6).
 2. On the Mac, run the script's dry run, then `--apply` (step 8). An update can change what the Apple side needs, and the script brings existing scenes and rules up to date in place, keeping their ids, as well as creating what is new. A scene updated in place keeps its "Show in Home View" setting.
 3. Reload the Home Assistant page with a hard refresh (Cmd-Shift-R or Ctrl-Shift-R), or restart the companion app. The browser keeps the integration's form text from before the update, so until then a new form step shows raw field names (such as `apple_lock`) and no title or description.
 
