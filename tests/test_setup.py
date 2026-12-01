@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
+from homeassistant.components.homeassistant.exposed_entities import (
+    KNOWN_ASSISTANTS,
+    async_expose_entity,
+    async_should_expose,
+)
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
@@ -375,3 +381,54 @@ async def test_adding_and_removing_a_lock_reloads(
     assert entity_registry.async_get("lock.side_gate_lock") is None
     assert hass.states.get("lock.side_gate_lock") is None
     assert hass.states.get("lock.front_door_lock") is not None
+
+
+async def _expose_new_on_everywhere(hass: HomeAssistant) -> None:
+    """Set up the exposure store, as a real Home Assistant does at start, with "Expose new
+    entities" on for every assistant."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    for assistant in KNOWN_ASSISTANTS:
+        hass.data[DATA_EXPOSED_ENTITIES].async_set_expose_new_entities(assistant, True)
+
+
+def _apple_facing(key: str) -> list[str]:
+    return [
+        *(f"switch.hkls_{key}_{suffix}" for suffix in OWN_SWITCHES),
+        "light.hkls_state_answer",
+        "light.hkls_battery_answer",
+    ]
+
+
+async def test_new_apple_facing_entities_are_not_exposed(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    """With "Expose new entities" on, the Apple-facing entities are still exposed to no
+    voice assistant, also those of a lock added later. The lock itself is left alone."""
+    await _expose_new_on_everywhere(hass)
+    # Control: another switch is exposed by default.
+    hass.states.async_set("switch.other", "off")
+    assert async_should_expose(hass, "conversation", "switch.other")
+
+    entry = await setup_entry(hass, lock_subentry("Front Door"))
+    hass.config_entries.async_add_subentry(entry, ConfigSubentry(**lock_subentry("Side Gate")))
+    await hass.async_block_till_done()
+
+    for entity_id in [*_apple_facing("front_door"), *_apple_facing("side_gate")]:
+        assert hass.states.get(entity_id) is not None, entity_id
+        for assistant in KNOWN_ASSISTANTS:
+            assert not async_should_expose(hass, assistant, entity_id), (entity_id, assistant)
+    lock_options = entity_registry.async_get("lock.front_door_lock").options
+    assert all(assistant not in lock_options for assistant in KNOWN_ASSISTANTS)
+
+
+async def test_exposure_chosen_later_is_kept(hass: HomeAssistant) -> None:
+    """Only a new entity is set not exposed: one exposed by hand stays exposed after a
+    reload."""
+    await _expose_new_on_everywhere(hass)
+    entry = await setup_entry(hass, lock_subentry("Front Door"))
+    async_expose_entity(hass, "conversation", "switch.hkls_front_door_status", True)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert async_should_expose(hass, "conversation", "switch.hkls_front_door_status")
+    assert not async_should_expose(hass, "conversation", "switch.hkls_front_door_unlock")

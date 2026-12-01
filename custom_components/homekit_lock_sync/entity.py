@@ -1,4 +1,4 @@
-"""Device info shared by the platforms.
+"""Device info and voice exposure shared by the platforms.
 
 Entities here set their entity id and a plain friendly name themselves. The Apple-facing
 ones need fixed `hkls_` ids for HomeKit Bridge's include glob, and their friendly name is
@@ -11,10 +11,38 @@ start with it, and "HKLS state answer" should stay as it is.
 
 from __future__ import annotations
 
+from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
+from homeassistant.components.homeassistant.exposed_entities import (
+    KNOWN_ASSISTANTS,
+    async_expose_entity,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN
 from .synced_lock import SyncedLock
+
+
+def is_new_entity(hass: HomeAssistant, platform: str, unique_id: str) -> bool:
+    """Whether the entity registry has no entry for this entity yet. Checked before the
+    entity is added, as Home Assistant's switch_as_x does."""
+    return er.async_get(hass).async_get_entity_id(platform, DOMAIN, unique_id) is None
+
+
+def unexpose_new_entity(hass: HomeAssistant, entity_id: str) -> None:
+    """Expose a new Apple-facing entity to no voice assistant.
+
+    Switches and lights are exposed by default when an assistant has "Expose new
+    entities" on, and `switch.hkls_<door>_unlock` would let a voice command unlock the
+    door. Called once, when the entity is first added, so a later choice to expose it
+    stays. The core integration `homeassistant` always sets up the exposure store; only
+    a bare test core lacks it.
+    """
+    if DATA_EXPOSED_ENTITIES not in hass.data:
+        return
+    for assistant in KNOWN_ASSISTANTS:
+        async_expose_entity(hass, assistant, entity_id, False)
 
 
 def lock_device(lock: SyncedLock) -> DeviceInfo:
