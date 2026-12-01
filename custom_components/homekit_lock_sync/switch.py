@@ -54,9 +54,12 @@ class PointSwitch(SwitchEntity, RestoreEntity):
             unexpose_new_entity(self.hass, self.entity_id)
             self._new = False
         self._point.entity = self
-        if self._point.restore and (last := await self.async_get_last_state()):
-            if last.state in (STATE_ON, STATE_OFF):
-                self._point.restore_value(last.state == STATE_ON)
+        if (
+            self._point.restore
+            and (last := await self.async_get_last_state())
+            and last.state in (STATE_ON, STATE_OFF)
+        ):
+            self._point.restore_value(last.state == STATE_ON)
 
     async def async_will_remove_from_hass(self) -> None:
         self._point.entity = None

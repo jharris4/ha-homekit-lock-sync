@@ -34,7 +34,7 @@ class AnswerLight(LightEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = False
-    _attr_supported_color_modes = {ColorMode.BRIGHTNESS}
+    _attr_supported_color_modes = {ColorMode.BRIGHTNESS}  # noqa: RUF012
     _attr_color_mode = ColorMode.BRIGHTNESS
 
     def __init__(self, hub: Hub, channel: AnswerChannel, new: bool) -> None:

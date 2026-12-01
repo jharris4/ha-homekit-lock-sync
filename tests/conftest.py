@@ -18,9 +18,9 @@ import logging
 from typing import Any
 from unittest.mock import patch
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
 from icmplib import Host, SocketPermissionError
+import pytest
 from zeroconf import (
     DNSAddress,
     DNSCache,
@@ -50,7 +50,6 @@ from custom_components.homekit_lock_sync.const import (
     DOMAIN,
     SUBENTRY_LOCK,
 )
-
 
 # --- Logging --------------------------------------------------------------------------
 
@@ -370,14 +369,13 @@ class FakeApple:
                         self.answer_value_override or self.band(lock.battery),
                         lock.delay,
                     )
-            elif entity_id in self._command_ids(key):
-                if lock.obeys and lock.reachable:
-                    locking = entity_id == self._command_ids(key)[0]
-                    if locking and lock.jams:
-                        self.report(key, JAMMED)
-                    else:
-                        lock.jammed = lock.unknown = False
-                        self.report(key, LOCKED if locking else UNLOCKED)
+            elif entity_id in self._command_ids(key) and lock.obeys and lock.reachable:
+                locking = entity_id == self._command_ids(key)[0]
+                if locking and lock.jams:
+                    self.report(key, JAMMED)
+                else:
+                    lock.jammed = lock.unknown = False
+                    self.report(key, LOCKED if locking else UNLOCKED)
 
     def report(self, key: str, state: str) -> None:
         """The lock reports state, and its report rule runs."""

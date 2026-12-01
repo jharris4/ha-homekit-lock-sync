@@ -17,7 +17,6 @@ from typing import Any
 
 from apple import hkls_apply
 from apple.hkls_apply import HomeClaw, make_plan
-
 from custom_components.homekit_lock_sync.rules import Bridged, LockSpec, build_apple_rules
 
 CLI = "homeclaw-cli"
@@ -298,8 +297,10 @@ def test_plan_refuses_two_existing_with_one_name() -> None:
     ]
     plan = make_plan(wanted(), ACCESSORIES, [], automations, Serials())
     assert plan.errors == [
-        'two automations in Apple Home are named "zz HKLS Front Door locked" (AU-1, AU-2); '
-        "remove one by hand"
+        (
+            'two automations in Apple Home are named "zz HKLS Front Door locked" (AU-1, AU-2); '
+            "remove one by hand"
+        )
     ]
 
 
@@ -757,10 +758,11 @@ NO_STORE = "/nonexistent/hkls-test/core.sqlite"
 
 
 def _ha_args(**kwargs: Any) -> argparse.Namespace:
-    defaults = dict(
-        wanted=None, ha_url="http://ha.test:8123/", token_file=None,
-        apply=False, delete=False, locks_only=False, show_locks=False, homekit_store=NO_STORE,
-    )
+    defaults = {
+        "wanted": None, "ha_url": "http://ha.test:8123/", "token_file": None,
+        "apply": False, "delete": False, "locks_only": False, "show_locks": False,
+        "homekit_store": NO_STORE,
+    }
     return argparse.Namespace(**{**defaults, **kwargs})
 
 
@@ -1151,14 +1153,14 @@ class Store:
         self.connection.close()
 
 
-def _locks_sent(ha: "FakeHomeAssistant") -> list[dict]:
+def _locks_sent(ha: FakeHomeAssistant) -> list[dict]:
     return next(body["locks"] for url, _, body in ha.requests if url.endswith("/set_apple_locks"))
 
 
 def _store_run(
     monkeypatch, tmp_path, rows: list[tuple], fake: FakeHomeClaw | None = None,
     home: str | None = None, **kwargs: Any,
-) -> tuple[int, list[str], "FakeHomeAssistant", list[str]]:
+) -> tuple[int, list[str], FakeHomeAssistant, list[str]]:
     """Run --locks-only against a store, recording every database sqlite opens."""
     store = Store(tmp_path, rows)
     opened: list[str] = []
@@ -1204,8 +1206,10 @@ def test_store_read_from_a_copy_and_joined(monkeypatch, tmp_path) -> None:
          "device_id": GARAGE_ID},
     ]
     assert lines == [
-        'Sent 2 locks in Apple Home to Home Assistant for "Add lock": Front Door, Garage Door '
-        "(2 with a device id)."
+        (
+            'Sent 2 locks in Apple Home to Home Assistant for "Add lock": Front Door, Garage Door '
+            "(2 with a device id)."
+        )
     ]
 
 
@@ -1214,6 +1218,7 @@ def test_store_other_home_by_option(monkeypatch, tmp_path) -> None:
     cached then rules out the lock of the same name (another serial)."""
     rows = [*HOME_ROWS, store_row("Garage Door", 2, 6, "DD:00:00:00:00:04", model="Lock 3")]
     code, lines, ha, _ = _store_run(monkeypatch, tmp_path, rows, home="HC-OTHER")
+    assert code == 0
     sent = {lock["name"]: lock for lock in _locks_sent(ha)}
     assert sent["Garage Door"]["device_id"] == "DD:00:00:00:00:04"
     assert "device_id" not in sent["Front Door"]
@@ -1228,6 +1233,7 @@ def test_store_two_locks_of_one_name(monkeypatch, tmp_path) -> None:
     leave it without the fields, with a warning."""
     rows = [*HOME_ROWS, store_row("Garage Door", 1, 6, "EE:00:00:00:00:05")]
     code, lines, ha, _ = _store_run(monkeypatch, tmp_path, rows)
+    assert code == 0
     sent = {lock["name"]: lock for lock in _locks_sent(ha)}
     assert "device_id" not in sent["Garage Door"] and "model" not in sent["Garage Door"]
     assert sent["Front Door"]["device_id"] == FRONT_ID
@@ -1243,6 +1249,7 @@ def test_store_one_device_id_for_two_locks(monkeypatch, tmp_path) -> None:
         store_row("Garage Door", 1, 6, FRONT_ID),
     ]
     code, lines, ha, _ = _store_run(monkeypatch, tmp_path, rows)
+    assert code == 0
     assert all("device_id" not in lock for lock in _locks_sent(ha))
     assert len([line for line in lines if "matched more than one lock" in line]) == 2
 

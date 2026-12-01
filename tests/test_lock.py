@@ -7,8 +7,8 @@ from datetime import timedelta
 from itertools import permutations
 import logging
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback

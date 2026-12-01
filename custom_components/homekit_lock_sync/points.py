@@ -128,9 +128,12 @@ class OwnPoint(Point):
         """The switch's friendly name as written to the state machine, which is what
         HomeKit Bridge names the accessory after."""
         entity = self.entity
-        if entity is not None and entity.hass is not None:
-            if state := entity.hass.states.get(entity.entity_id):
-                return str(state.attributes.get(ATTR_FRIENDLY_NAME, self.name))
+        if (
+            entity is not None
+            and entity.hass is not None
+            and (state := entity.hass.states.get(entity.entity_id))
+        ):
+            return str(state.attributes.get(ATTR_FRIENDLY_NAME, self.name))
         return self.name
 
     @property

@@ -1,0 +1,12 @@
+target-version = "py314"
+line-length = 100
+per-file-target-version = { "apple/**" = "py39" }
+
+[lint.isort]
+force-sort-within-sections = true
+combine-as-imports = true
+known-first-party = ["custom_components", "apple"]
+section-order = ["future", "standard-library", "third-party", "homeassistant", "first-party", "local-folder"]
+
+[lint.isort.sections]
+homeassistant = ["homeassistant", "pytest_homeassistant"]

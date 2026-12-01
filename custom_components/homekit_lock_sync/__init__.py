@@ -19,7 +19,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .apple_locks import AppleLock, async_get_apple_locks
 from .const import DOMAIN, RequestKind
-from .hub import AnswerChannel, Hub, HomeKitSyncConfigEntry
+from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub
 from .points import Point
 from .rules import Bridged, LockSpec, build_apple_rules
 

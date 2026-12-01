@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import logging
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 
 from homeassistant.components import zeroconf
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -252,8 +252,10 @@ async def test_two_failed_checks_make_the_lock_unavailable(
     assert hass.states.get(FRONT_LOCK).state == STATE_UNAVAILABLE
     assert hass.states.get(GATE_LOCK).state == "locked"
     assert _warnings(caplog, "unreachable") == [
-        "Front Door: no reply to a ping in 2 checks in a row; unreachable, so the lock "
-        "is unavailable"
+        (
+            "Front Door: no reply to a ping in 2 checks in a row; unreachable, so the lock "
+            "is unavailable"
+        )
     ]
 
     # The next check, with the state round at 15 minutes, which still asks the

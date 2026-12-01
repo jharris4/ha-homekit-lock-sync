@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 
 from homeassistant.core import HomeAssistant, State
 from pytest_homeassistant.common import mock_restore_cache

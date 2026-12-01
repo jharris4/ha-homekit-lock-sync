@@ -339,6 +339,7 @@ async def test_apple_rules_without_entry(hass: HomeAssistant) -> None:
     """The action says so when nothing is set up."""
     await async_setup_component(hass, DOMAIN, {})
     import pytest
+
     from homeassistant.exceptions import ServiceValidationError
 
     with pytest.raises(ServiceValidationError):

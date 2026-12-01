@@ -48,7 +48,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Optional
 import urllib.error
 import urllib.request
 
@@ -113,14 +113,14 @@ class HomeClawError(Exception):
 class SceneToCreate:
     name: str
     # [{"accessory_id", "characteristic", "value"}], with the names kept for printing.
-    actions: List[Dict[str, str]]
+    actions: list[dict[str, str]]
 
 
 @dataclass
 class RuleToCreate:
     name: str
-    trigger: Dict[str, str]
-    conditions: List[Dict[str, str]]
+    trigger: dict[str, str]
+    conditions: list[dict[str, str]]
     scene: str
 
 
@@ -130,8 +130,8 @@ class SceneUpdate:
 
     name: str
     id: str
-    old: List[Dict[str, str]]  # as read back: {"accessory_id", "accessory", ...}
-    actions: List[Dict[str, str]]  # wanted, resolved like SceneToCreate.actions
+    old: list[dict[str, str]]  # as read back: {"accessory_id", "accessory", ...}
+    actions: list[dict[str, str]]  # wanted, resolved like SceneToCreate.actions
 
 
 @dataclass
@@ -140,8 +140,8 @@ class ConditionEdit:
 
     name: str
     id: str
-    old: List[Dict[str, str]]
-    conditions: List[Dict[str, str]]  # wanted, resolved like RuleToCreate.conditions
+    old: list[dict[str, str]]
+    conditions: list[dict[str, str]]  # wanted, resolved like RuleToCreate.conditions
 
 
 @dataclass
@@ -150,7 +150,7 @@ class Rewire:
 
     name: str
     id: str
-    remove: List[Dict[str, str]]  # linked scenes to detach: {"id", "name"}
+    remove: list[dict[str, str]]  # linked scenes to detach: {"id", "name"}
     scene: str  # the wanted scene's name
     add: bool  # False when the wanted scene is already linked
 
@@ -158,23 +158,23 @@ class Rewire:
 @dataclass
 class Plan:
     prefix: str
-    create_scenes: List[SceneToCreate] = field(default_factory=list)
-    create_rules: List[RuleToCreate] = field(default_factory=list)
-    existing_scenes: Dict[str, str] = field(default_factory=dict)  # wanted name -> id
-    existing_rules: Dict[str, str] = field(default_factory=dict)
-    update_scenes: List[SceneUpdate] = field(default_factory=list)
-    edit_conditions: List[ConditionEdit] = field(default_factory=list)
-    rewires: List[Rewire] = field(default_factory=list)
-    delete_scenes: List[Dict[str, str]] = field(default_factory=list)  # {"name", "id"}
-    delete_rules: List[Dict[str, str]] = field(default_factory=list)
-    errors: List[str] = field(default_factory=list)
+    create_scenes: list[SceneToCreate] = field(default_factory=list)
+    create_rules: list[RuleToCreate] = field(default_factory=list)
+    existing_scenes: dict[str, str] = field(default_factory=dict)  # wanted name -> id
+    existing_rules: dict[str, str] = field(default_factory=dict)
+    update_scenes: list[SceneUpdate] = field(default_factory=list)
+    edit_conditions: list[ConditionEdit] = field(default_factory=list)
+    rewires: list[Rewire] = field(default_factory=list)
+    delete_scenes: list[dict[str, str]] = field(default_factory=list)  # {"name", "id"}
+    delete_rules: list[dict[str, str]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     # What could not be checked; the run goes on.
-    warnings: List[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     # Names of accessories by id, for printing what exists.
-    names: Dict[str, str] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)
 
     @property
-    def changed_rules(self) -> List[str]:
+    def changed_rules(self) -> list[str]:
         names = [e.name for e in self.edit_conditions] + [r.name for r in self.rewires]
         return sorted(set(names))
 
@@ -195,10 +195,10 @@ def owned(name: str, prefix: str) -> bool:
 
 
 SerialLookup = Callable[[str], Optional[str]]
-Reader = Callable[[str], Dict[str, Any]]
+Reader = Callable[[str], dict[str, Any]]
 
 
-def from_home_assistant(accessory: Dict[str, Any]) -> bool:
+def from_home_assistant(accessory: dict[str, Any]) -> bool:
     """True for an accessory shared by a HomeKit Bridge of Home Assistant."""
     bridge = accessory.get("bridge")
     return isinstance(bridge, dict) and bridge.get("manufacturer") == "Home Assistant"
@@ -221,25 +221,25 @@ class AccessoryIndex:
     """
 
     def __init__(
-        self, accessories: List[Dict[str, Any]], serial_of: Optional[SerialLookup] = None
+        self, accessories: list[dict[str, Any]], serial_of: SerialLookup | None = None
     ) -> None:
         self._accessories = accessories
         self._serial_of = serial_of
-        self._serials: Dict[str, Optional[str]] = {}
+        self._serials: dict[str, str | None] = {}
 
-    def _serial(self, accessory: Dict[str, Any]) -> Optional[str]:
+    def _serial(self, accessory: dict[str, Any]) -> str | None:
         accessory_id = accessory["id"]
         if accessory_id not in self._serials:
             assert self._serial_of is not None
             self._serials[accessory_id] = self._serial_of(accessory_id)
         return self._serials[accessory_id]
 
-    def resolve(self, ref: Dict[str, str], errors: List[str]) -> Optional[Dict[str, Any]]:
+    def resolve(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
         if ref.get("serial_number") and self._serial_of is not None:
             return self._by_serial(ref, errors)
         return self._by_name(ref, errors)
 
-    def _by_serial(self, ref: Dict[str, str], errors: List[str]) -> Optional[Dict[str, Any]]:
+    def _by_serial(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
         name, category, serial = ref["name"], ref["category"], ref["serial_number"]
         candidates = [
             a
@@ -267,7 +267,7 @@ class AccessoryIndex:
             errors.append(message)
         return None
 
-    def _by_name(self, ref: Dict[str, str], errors: List[str]) -> Optional[Dict[str, Any]]:
+    def _by_name(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
         name, category = ref["name"], ref["category"]
         for key in ("name", "display_name"):
             found = [
@@ -289,27 +289,27 @@ class AccessoryIndex:
         return None
 
 
-def _resolved(index: AccessoryIndex, ref: Dict[str, str], errors: List[str]) -> Dict[str, str]:
+def _resolved(index: AccessoryIndex, ref: dict[str, str], errors: list[str]) -> dict[str, str]:
     accessory = index.resolve(ref, errors)
     return {"accessory_id": accessory["id"] if accessory else "", "accessory": ref["name"]}
 
 
-def _action_key(a: Dict[str, Any]) -> tuple:
+def _action_key(a: dict[str, Any]) -> tuple:
     characteristic = a.get("characteristic") or a.get("property") or ""
     return (a.get("accessory_id"), characteristic, homekit_number(characteristic, a.get("value")))
 
 
-def _condition_key(c: Dict[str, Any]) -> tuple:
+def _condition_key(c: dict[str, Any]) -> tuple:
     operator = str(c.get("operator", "==")).strip()
     return _action_key(c) + (OPERATORS.get(operator, operator),)
 
 
-def _same(old: List[Dict[str, Any]], new: List[Dict[str, Any]], key: Callable) -> bool:
+def _same(old: list[dict[str, Any]], new: list[dict[str, Any]], key: Callable) -> bool:
     """The same items, in any order."""
     return sorted(map(key, old), key=repr) == sorted(map(key, new), key=repr)
 
 
-def _old_trigger(detail: Dict[str, Any]) -> Optional[Dict[str, str]]:
+def _old_trigger(detail: dict[str, Any]) -> dict[str, str] | None:
     """A rule's trigger as read back, if it is one characteristic event."""
     events = [e for e in detail.get("events", []) if e.get("type", "characteristic") == "characteristic"]
     if len(events) != 1 or len(detail.get("events", [])) != 1:
@@ -324,13 +324,13 @@ def _old_trigger(detail: Dict[str, Any]) -> Optional[Dict[str, str]]:
 
 
 def make_plan(
-    wanted: Dict[str, Any],
-    accessories: List[Dict[str, Any]],
-    scenes: List[Dict[str, Any]],
-    automations: List[Dict[str, Any]],
-    serial_of: Optional[SerialLookup] = None,
-    read_scene: Optional[Reader] = None,
-    read_rule: Optional[Reader] = None,
+    wanted: dict[str, Any],
+    accessories: list[dict[str, Any]],
+    scenes: list[dict[str, Any]],
+    automations: list[dict[str, Any]],
+    serial_of: SerialLookup | None = None,
+    read_scene: Reader | None = None,
+    read_rule: Reader | None = None,
 ) -> Plan:
     """Compare what is wanted with what exists. Calls HomeClaw only through serial_of,
     to read serial numbers (without it, every accessory is found by name), and through
@@ -354,8 +354,8 @@ def make_plan(
             if not owned(item["name"], prefix):
                 errors.append(f'wanted {kind} "{item["name"]}" does not start with "{prefix} "')
 
-    def by_name(items: List[Dict[str, Any]], kind: str) -> Dict[str, Dict[str, Any]]:
-        result: Dict[str, Dict[str, Any]] = {}
+    def by_name(items: list[dict[str, Any]], kind: str) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
         for item in items:
             name = item.get("name", "")
             if not owned(name, prefix):
@@ -461,13 +461,13 @@ def make_plan(
     return plan
 
 
-def _name(plan: Plan, item: Dict[str, Any]) -> str:
+def _name(plan: Plan, item: dict[str, Any]) -> str:
     return plan.names.get(item.get("accessory_id") or "") or item.get("accessory") or str(
         item.get("accessory_id")
     )
 
 
-def _text(plan: Plan, item: Dict[str, Any]) -> str:
+def _text(plan: Plan, item: dict[str, Any]) -> str:
     """An action, trigger or condition as text, with the value in HomeKit's numbers."""
     characteristic = item.get("characteristic") or item.get("property") or ""
     operator = item.get("operator")
@@ -480,10 +480,10 @@ def format_plan(plan: Plan) -> str:
     """The plan as text for the terminal."""
     lines = [f'Prefix: "{plan.prefix}"']
 
-    def action_text(a: Dict[str, str]) -> str:
+    def action_text(a: dict[str, str]) -> str:
         return f'{a["accessory"]} {a["characteristic"]} = {a["value"]}'
 
-    def joined(items: List[Dict[str, Any]], separator: str) -> str:
+    def joined(items: list[dict[str, Any]], separator: str) -> str:
         return separator.join(_text(plan, item) for item in items) or "none"
 
     updated = {u.name for u in plan.update_scenes}
@@ -542,12 +542,12 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 class HomeClaw:
     """Thin wrapper around homeclaw-cli. Every call asks for JSON output."""
 
-    def __init__(self, cli: str, home: Optional[str] = None, runner: Runner = subprocess.run):
+    def __init__(self, cli: str, home: str | None = None, runner: Runner = subprocess.run):
         self.cli = cli
         self.home = home
         self.runner = runner
 
-    def _run(self, args: List[str], stdin: Optional[str] = None, home: bool = True) -> Any:
+    def _run(self, args: list[str], stdin: str | None = None, home: bool = True) -> Any:
         command = [self.cli, *args, "--json"]
         if self.home and home:
             command += ["--home", self.home]
@@ -559,10 +559,10 @@ class HomeClaw:
             )
         return json.loads(result.stdout) if result.stdout.strip() else None
 
-    def accessories(self) -> List[Dict[str, Any]]:
+    def accessories(self) -> list[dict[str, Any]]:
         return self._run(["list"])
 
-    def locks(self) -> List[Dict[str, Optional[str]]]:
+    def locks(self) -> list[dict[str, str | None]]:
         """The lock accessories in Apple Home, as "Add lock" offers them: id, name and
         room. A lock shared by a Home Assistant bridge is left out."""
         return [
@@ -571,7 +571,7 @@ class HomeClaw:
             if a.get("category") == "lock" and a.get("name") and not from_home_assistant(a)
         ]
 
-    def home_name(self) -> Optional[str]:
+    def home_name(self) -> str | None:
         """The name of the home HomeClaw works in: the one --home names (by name or id),
         else the one HomeClaw has selected (`config --default-home`), else its primary
         home. None if that is not exactly one home. HomeClaw's home ids are its own, not
@@ -586,11 +586,11 @@ class HomeClaw:
             ]
         return found[0].get("name") if len(found) == 1 else None
 
-    def cached_serial_number(self, accessory_id: str) -> Optional[str]:
+    def cached_serial_number(self, accessory_id: str) -> str | None:
         """The serial number in HomeClaw's cache, without reading the accessory."""
         return self._serial_from(self._run(["get", accessory_id, "--no-refresh"]))
 
-    def serial_number(self, accessory_id: str) -> Optional[str]:
+    def serial_number(self, accessory_id: str) -> str | None:
         """The accessory's HomeKit serial number, from `get`.
 
         First with --no-refresh, which returns HomeClaw's cached values: a serial number
@@ -604,7 +604,7 @@ class HomeClaw:
         return serial
 
     @staticmethod
-    def _serial_from(details: Any) -> Optional[str]:
+    def _serial_from(details: Any) -> str | None:
         for service in (details or {}).get("services", []):
             for characteristic in service.get("characteristics", []):
                 if characteristic.get("name") == "serial_number":
@@ -614,22 +614,22 @@ class HomeClaw:
                     return str(value)
         return None
 
-    def scenes(self) -> List[Dict[str, Any]]:
+    def scenes(self) -> list[dict[str, Any]]:
         return self._run(["scenes"])
 
-    def automations(self) -> List[Dict[str, Any]]:
+    def automations(self) -> list[dict[str, Any]]:
         return self._run(["automations", "list"])
 
-    def scene_detail(self, scene_id: str) -> Dict[str, Any]:
+    def scene_detail(self, scene_id: str) -> dict[str, Any]:
         """A scene with its actions."""
         return self._run(["get-scene", scene_id]) or {}
 
-    def rule_detail(self, rule_id: str) -> Dict[str, Any]:
+    def rule_detail(self, rule_id: str) -> dict[str, Any]:
         """A rule with its trigger events, conditions and linked scenes."""
         return self._run(["automations", "get", rule_id]) or {}
 
     @staticmethod
-    def _scene_actions(actions: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    def _scene_actions(actions: list[dict[str, str]]) -> list[dict[str, str]]:
         return [
             {
                 "accessory_id": a["accessory_id"],
@@ -640,8 +640,8 @@ class HomeClaw:
         ]
 
     @staticmethod
-    def _condition_args(conditions: List[Dict[str, str]]) -> List[str]:
-        args: List[str] = []
+    def _condition_args(conditions: list[dict[str, str]]) -> list[str]:
+        args: list[str] = []
         for c in conditions:
             args += [
                 "--condition-json",
@@ -673,7 +673,7 @@ class HomeClaw:
         args += self._condition_args(edit.conditions) or ["--clear-conditions"]
         return self._run(args + (["--dry-run"] if dry_run else []))
 
-    def rewire(self, rewire: Rewire, scene_id: Optional[str], dry_run: bool) -> Any:
+    def rewire(self, rewire: Rewire, scene_id: str | None, dry_run: bool) -> Any:
         """Link a rule to the wanted scene and unlink the others, by id."""
         args = ["automations", "rewire", rewire.id]
         if rewire.add:
@@ -686,9 +686,9 @@ class HomeClaw:
     @staticmethod
     def rule_args(
         rule: RuleToCreate,
-        scene_id: Optional[str],
-        inline_actions: Optional[List[Dict[str, str]]] = None,
-    ) -> List[str]:
+        scene_id: str | None,
+        inline_actions: list[dict[str, str]] | None = None,
+    ) -> list[str]:
         """Arguments for `automations create`: linked to a scene by id, or (for checking a
         rule whose scene does not exist yet) with the scene's actions inline."""
         args = [
@@ -723,9 +723,9 @@ class HomeClaw:
     def create_rule(
         self,
         rule: RuleToCreate,
-        scene_id: Optional[str],
+        scene_id: str | None,
         dry_run: bool,
-        inline_actions: Optional[List[Dict[str, str]]] = None,
+        inline_actions: list[dict[str, str]] | None = None,
     ) -> Any:
         args = self.rule_args(rule, scene_id, inline_actions)
         return self._run(args + (["--dry-run"] if dry_run else []))
@@ -740,7 +740,7 @@ class HomeClaw:
 # --- Running ----------------------------------------------------------------------------
 
 
-def fetch_wanted(url: str, token: str) -> Dict[str, Any]:
+def fetch_wanted(url: str, token: str) -> dict[str, Any]:
     """Call the homekit_lock_sync.apple_rules action and return its response."""
     request = urllib.request.Request(
         url.rstrip("/") + SERVICE_PATH,
@@ -752,7 +752,7 @@ def fetch_wanted(url: str, token: str) -> Dict[str, Any]:
         return json.load(response)["service_response"]
 
 
-def send_locks(url: str, token: str, locks: List[Dict[str, Optional[str]]]) -> None:
+def send_locks(url: str, token: str, locks: list[dict[str, str | None]]) -> None:
     """Call the homekit_lock_sync.set_apple_locks action with the locks in Apple Home."""
     request = urllib.request.Request(
         url.rstrip("/") + SET_LOCKS_PATH,
@@ -772,12 +772,12 @@ class StoreError(Exception):
 class StoreAccessory:
     """One accessory row of Apple's HomeKit store."""
 
-    name: Optional[str]
-    model: Optional[str]
-    serial: Optional[str]
-    device_id: Optional[str]
-    category: Optional[int]
-    home: Optional[str]
+    name: str | None
+    model: str | None
+    serial: str | None
+    device_id: str | None
+    category: int | None
+    home: str | None
 
 
 STORE_QUERY = """
@@ -787,7 +787,7 @@ FROM ZMKFACCESSORY AS a LEFT JOIN ZMKFHOME AS h ON a.ZHOME = h.Z_PK
 """
 
 
-def read_homekit_store(store: str) -> Tuple[List[str], List[StoreAccessory]]:
+def read_homekit_store(store: str) -> tuple[list[str], list[StoreAccessory]]:
     """The home names and accessories in Apple's HomeKit store.
 
     The store (with its -wal and -shm files) is copied to a temporary directory and only
@@ -829,12 +829,12 @@ def read_homekit_store(store: str) -> Tuple[List[str], List[StoreAccessory]]:
 
 
 def add_store_fields(
-    locks: List[Dict[str, Optional[str]]],
-    homes: List[str],
-    accessories: List[StoreAccessory],
-    home: Optional[str],
+    locks: list[dict[str, str | None]],
+    homes: list[str],
+    accessories: list[StoreAccessory],
+    home: str | None,
     serial_of: SerialLookup,
-) -> Tuple[List[Dict[str, Optional[str]]], List[str]]:
+) -> tuple[list[dict[str, str | None]], list[str]]:
     """Each lock with its model and device id from the store, and warnings.
 
     A lock is matched by its name and the door lock category, among the accessories of
@@ -848,13 +848,15 @@ def add_store_fields(
         return joined, ["HomeClaw's home is not known; the locks are sent without model and device id."]
     if homes.count(home) != 1:
         return joined, [
-            f"Apple's HomeKit store has {homes.count(home)} homes named {home!r}; "
-            "the locks are sent without model and device id."
+            (
+                f"Apple's HomeKit store has {homes.count(home)} homes named {home!r}; "
+                "the locks are sent without model and device id."
+            )
         ]
     in_home = [
         a for a in accessories if a.home == home and a.category == HOMEKIT_LOCK_CATEGORY
     ]
-    warnings: List[str] = []
+    warnings: list[str] = []
     for lock in joined:
         found = [a for a in in_home if a.name == lock["name"]]
         serial = serial_of(str(lock["id"])) if found else None
@@ -886,7 +888,7 @@ def add_store_fields(
     return joined, warnings
 
 
-def gather_locks(hc: "HomeClaw", store: str, out: Callable[[str], None]) -> List[Dict[str, Optional[str]]]:
+def gather_locks(hc: HomeClaw, store: str, out: Callable[[str], None]) -> list[dict[str, str | None]]:
     """The locks in Apple Home, each with its model and device id where the store gives
     them for certain. Warnings are printed."""
     locks = hc.locks()
@@ -907,7 +909,7 @@ def gather_locks(hc: "HomeClaw", store: str, out: Callable[[str], None]) -> List
     return joined
 
 
-def describe_lock(lock: Dict[str, Optional[str]]) -> str:
+def describe_lock(lock: dict[str, str | None]) -> str:
     room = f" ({lock['room']})" if lock.get("room") else ""
     if lock.get("device_id"):
         return f"{lock['name']}{room}: model {lock.get('model') or '?'}, device id {lock['device_id']}"
@@ -915,7 +917,7 @@ def describe_lock(lock: Dict[str, Optional[str]]) -> str:
 
 
 def offer_locks(
-    hc: "HomeClaw", url: str, token: str, out: Callable[[str], None], store: str
+    hc: HomeClaw, url: str, token: str, out: Callable[[str], None], store: str
 ) -> bool:
     """Send the locks in Apple Home to Home Assistant. False if it did not take them."""
     locks = gather_locks(hc, store, out)
@@ -939,8 +941,8 @@ def offer_locks(
 
 
 def snapshot_others(
-    prefix: str, scenes: List[Dict[str, Any]], automations: List[Dict[str, Any]]
-) -> Dict[str, Any]:
+    prefix: str, scenes: list[dict[str, Any]], automations: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Everything without the prefix, to check afterwards that it did not change."""
     return {
         "scenes": sorted(
@@ -956,7 +958,7 @@ def snapshot_others(
     }
 
 
-def _new_id(result: Any, name: str, listing: Callable[[], List[Dict[str, Any]]]) -> str:
+def _new_id(result: Any, name: str, listing: Callable[[], list[dict[str, Any]]]) -> str:
     """The id of something just created: from HomeClaw's answer, else by listing."""
     if isinstance(result, dict) and isinstance(result.get("id"), str):
         return result["id"]
@@ -973,7 +975,7 @@ class Checked:
     creates: int = 0
     changes: int = 0
     unchecked: int = 0
-    failures: List[str] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
 
 
 def validate(hc: HomeClaw, plan: Plan) -> Checked:
@@ -1058,10 +1060,10 @@ def apply(hc: HomeClaw, plan: Plan, delete: bool, out: Callable[[str], None]) ->
 
 def check_after(
     hc: HomeClaw,
-    wanted: Dict[str, Any],
-    before: Dict[str, Any],
-    serial_of: Optional[SerialLookup] = None,
-) -> Tuple[List[str], List[str]]:
+    wanted: dict[str, Any],
+    before: dict[str, Any],
+    serial_of: SerialLookup | None = None,
+) -> tuple[list[str], list[str]]:
     """Each wanted scene and rule exists once with the wanted content, and nothing
     without the prefix changed. Returns the problems and the warnings (what could not
     be checked)."""
@@ -1133,9 +1135,9 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
         wanted = fetch_wanted(args.ha_url, token)
 
     # A serial number never changes; read each once, for the plan and the check after.
-    serials: Dict[str, Optional[str]] = {}
+    serials: dict[str, str | None] = {}
 
-    def serial_of(accessory_id: str) -> Optional[str]:
+    def serial_of(accessory_id: str) -> str | None:
         if accessory_id not in serials:
             serials[accessory_id] = hc.serial_number(accessory_id)
         return serials[accessory_id]
@@ -1199,7 +1201,7 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
     return 0
 
 
-def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--wanted", help="JSON file with the apple_rules response")
@@ -1243,7 +1245,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return args
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run(args, HomeClaw(args.cli, args.home))
