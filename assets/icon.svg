@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>HomeKit Lock Sync</title>
+  <rect width="512" height="512" rx="112" fill="#0E7C6B"/>
+  <path d="M186.70 267.30 A98 98 0 0 1 216.14 108.47" fill="none" stroke="#FFFFFF" stroke-width="38"/>
+  <path d="M198.65 69.19 L262.84 100.24 L233.63 147.75 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M305.00 113.13 A98 98 0 0 1 353.27 186.06" fill="none" stroke="#FFFFFF" stroke-width="38"/>
+  <path d="M395.95 180.82 L347.49 233.12 L310.59 191.30 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="112" y="236" width="288" height="208" rx="52" fill="#0E7C6B"/>
+  <rect x="128" y="252" width="256" height="176" rx="36" fill="#FFFFFF"/>
+  <circle cx="256" cy="322" r="27" fill="#0E7C6B"/>
+  <path d="M244 330 L268 330 L276 384 Q277 392 269 392 L243 392 Q235 392 236 384 Z" fill="#0E7C6B"/>
+</svg>

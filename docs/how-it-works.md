@@ -1,0 +1,135 @@
+# How HomeKit Lock Sync works
+
+For anyone debugging the integration or changing it. Setting up is in the [README](../README.md).
+
+## The idea
+
+The lock is paired to Apple Home and stays there. Home Assistant cannot talk to it directly, and Apple Home cannot call Home Assistant. What both can do is read and write accessories that Home Assistant shares through HomeKit Bridge. So:
+
+- Home Assistant **asks** by turning on a switch that Apple Home sees.
+- An Apple Home rule fires on that switch and **answers** by writing a fixed value back to a Home Assistant entity.
+- Apple Home rules also **report** lock changes as they happen, and **carry out** lock and unlock commands.
+
+An Apple Home rule can only write fixed values, so every answer is one of a few known values: switches on or off, or a dimmer set to a fixed brightness.
+
+## Terms
+
+- **Apple-facing entity**: an entity that exists only to be shared through HomeKit Bridge. Its entity id starts with `hkls_`, so one glob in the bridge's filter covers every lock.
+- **Request**: Home Assistant turns one lock's request switch on to ask for that lock's state or battery.
+- **Answer**: an Apple Home rule writes a fixed brightness to a shared dimmer. Home Assistant knows which lock it asked, so one dimmer serves every lock.
+- **Band**: a ten-point battery range, carried as a dimmer brightness.
+
+## Entities
+
+Per lock, with `<door>` the key made from the lock's name when it is added (it cannot be changed later):
+
+| Entity | Purpose |
+|---|---|
+| `lock.<door>_lock` | The lock. |
+| `sensor.<door>_lock_battery` | Battery percent, the top of its band, with the range in the `range` attribute. |
+| `binary_sensor.<door>_lock_reachable` | Whether the lock answers pings over Thread. Only with a reachability check. |
+| `switch.hkls_<door>_status` | Apple-facing. Apple sets it on when locked. |
+| `switch.hkls_<door>_jammed`, `switch.hkls_<door>_unknown` | Apple-facing. Apple sets one on when the lock reports jammed or unknown. |
+| `switch.hkls_<door>_lock`, `switch.hkls_<door>_unlock` | Apple-facing. Home Assistant turns one on to command the lock. |
+| `switch.hkls_<door>_state_request`, `switch.hkls_<door>_battery_request` | Apple-facing. Home Assistant turns one on to ask. |
+
+Shared by all locks:
+
+| Entity | Purpose |
+|---|---|
+| `light.hkls_state_answer` | Apple-facing dimmer. Apple writes the lock state as a brightness. |
+| `light.hkls_battery_answer` | Apple-facing dimmer. Apple writes the battery band. |
+| `binary_sensor.homekit_lock_sync_link` | On while requests are being answered. |
+| `sensor.homekit_lock_sync_last_sync` | Time of the last answered request. |
+
+The Apple-facing entities have plain friendly names ("Front Door Lock status"), because that is the name Apple Home shows. They have no entity category and are not hidden. Each lock is a config subentry of one config entry, which holds the shared options.
+
+### Adopting existing helpers
+
+A lock can adopt existing `input_boolean` or `switch` entities for its status, lock and unlock instead of the integration's own switches (`points.py` hides which kind it is). This exists for setups that already have Home-app automations driving such helpers. A lock with an adopted status cannot show jammed or unknown, since one on/off value cannot carry four states.
+
+## A request
+
+`hub.py` runs one request at a time, for state and battery alike:
+
+1. Reset the answer dimmer: set it to brightness 3 of 255 (1 %), then off. HomeKit Bridge keeps a light's last brightness while it is off, so turning it off alone would leave the previous answer in Apple's copy; at 1 %, which no answer uses, every answer is a change.
+2. Start the answer timeout (30 s by default), then turn the lock's request switch on.
+3. The first brightness written to the answer dimmer is the answer, for the lock that was asked.
+4. Turn the request switch off, wait 2 s, take the next request.
+
+With no answer before the timeout, the lock gets a miss, and the poller waits a further 30 s so a late answer is not credited to the next lock.
+
+State requests go to every lock 90 s after Home Assistant starts (the home hubs need time to reconnect to the bridge), then every state interval (15 min by default), and for one lock after a command to it times out. Battery requests follow each lock's first state answer, then every battery interval (6 h by default).
+
+State answers, as dimmer brightness:
+
+| Lock state | Answer | Status, jammed, unknown switches |
+|---|---|---|
+| locked | 100 | on, off, off |
+| unknown | 75 | off, off, on |
+| unlocked | 50 | off, off, off |
+| jammed | 25 | off, on, off |
+
+Battery answers are the band's top: 10, 20, … 100, where 100 means above 90 and 10 means 10 or below. Brightness is converted between percent and 0–255 on the way, so every answer is snapped to the nearest expected value.
+
+## Availability
+
+- **The link** is unknown until the first answer, goes off when every lock has missed two state requests in a row, and comes back with one answer.
+- **A lock** goes unavailable when the link is down, when it has missed two state requests in a row while another lock answered, or when its reachability check finds it unreachable.
+- **A battery sensor** goes unavailable after three battery intervals with no answer.
+
+A missed request rarely means a dead lock: the home hubs answer from the state they hold, even for a lock with its batteries out, and even after Apple Home has marked it unreachable. The misses catch a home hub that has stopped running rules. The ping catches a lock that has gone off the Thread network.
+
+## Reachability over Thread
+
+`reachability.py`. Each lock advertises a `_hap._udp` mDNS record through the Thread border routers, with its HomeKit device id in `id=` and its category in `ci=` (6 for a door lock). Home Assistant's own zeroconf always browses `_hap._udp`, so its cache holds these records. The address changes (both prefix and host part can change when border routers change), so before each check the integration looks the record up by device id and pings its first address that is not link-local.
+
+The device id is not visible through Apple's HomeKit API. The Mac script reads it from a copy of Apple's own HomeKit store on the Mac (`~/Library/HomeKit/core.sqlite`, table `ZMKFACCESSORY`), joining on the lock's name and category within the home, and sends it to Home Assistant with the list of locks. "Add lock" then preselects the matching record.
+
+The ping uses icmplib, as Home Assistant's own Ping integration does, but with a longer wait: a lock on Thread wakes to poll its parent every 2.5 s or so, and a reply can take that long. Checks run every 5 minutes, up to 3 pings of 5 s each, stopping at the first reply. Two failed checks in a row make the lock unreachable. If every checked lock (two or more) fails in the same round, the integration blames its own route into Thread: the reachability sensors go unavailable and the locks are left alone.
+
+## Commands
+
+A lock command reports `locking` (or `unlocking`), turns the command switch on (off first, so Apple sees it turn on) and starts a 20 s timeout. An Apple Home rule on that switch runs a scene that sets the lock's target state. When the status report reaches the target, the command ends and its switch goes off. On timeout, the switch goes off, a warning is logged and the lock's state is requested. A jam ends a command at once. Commands are never retried.
+
+## Reports and settling
+
+When a lock changes, an Apple Home rule on the lock's current state runs a scene that writes the status, jammed and unknown switches together. Apple writes them one at a time, in no promised order, so in between they can say something that is neither the old state nor the new one (jammed to locked can pass through unlocked). A lock with its own status therefore shows a change from Apple only once its three switches have been quiet for 1 s. Changes Home Assistant makes itself (a state answer, a restore at start) set all three before writing the lock once.
+
+At start, the switches are restored from Home Assistant's restore cache before any entity is added, so the lock never shows `unknown` for a moment at a restart or reload.
+
+## The Apple side
+
+The integration's `homekit_lock_sync.apple_rules` action returns the scenes and rules the configured locks need, as JSON. It is the single source of that list; the Mac script reads it over Home Assistant's REST API and applies it with HomeClaw. Every name starts with `zz HKLS ` (it sorts last, is easy to find, keeps Siri from matching a scene by accident, and is how the script knows what it owns).
+
+Every rule made outside the Home app needs a visible scene for its action: the hidden, rule-owned action sets the Home app uses need a private entitlement only Apple's Home app has. So answers go to shared dimmers, and the answer scenes are shared by all locks.
+
+Shared scenes: `zz HKLS locked`, `zz HKLS unlocked`, `zz HKLS battery 10` to `zz HKLS battery 100`, and `zz HKLS jammed` and `zz HKLS unknown` when any lock has its own status.
+
+Per lock with its own status (20 rules, 6 scenes):
+
+- `zz HKLS <lock> locked`, `… unlocked`, `… jammed`, `… unknown`: on the state request, with a condition on the lock's current state, each linked to its shared answer scene. Exactly one matches.
+- `zz HKLS <lock> battery 10` to `… battery 100`: on the battery request, with a battery-range condition.
+- `zz HKLS <lock> reports locked`, `… unlocked`, `… jammed`, `… unknown`: on the lock's current state, each linked to the lock's scene `zz HKLS <lock> status on`, `… status off`, `… status jammed` or `… status unknown`, which write the three switches.
+- `zz HKLS <lock> lock command` and `… unlock command`: on the command switch, linked to the scenes `zz HKLS <lock> lock` and `… unlock`, which set the lock's target state. Running either scene moves the door.
+
+A lock with an adopted status has only the two state rules (`== locked` and `!= locked`) and the ten battery rules; its existing Home-app automations do the rest.
+
+Bridged accessories are found by their HomeKit serial number, which HomeKit Bridge sets to the entity id, so a duplicate name or a rename in the Home app does not matter. The lock itself is found by its name in Apple Home and its category, since a lock and a contact sensor can share a name.
+
+The script is a dry run unless given `--apply`. It creates what is missing, brings existing scenes and rules up to date in place (keeping their ids), deletes prefixed items no longer wanted only with `--apply --delete`, never touches anything without the prefix, and afterwards checks that everything without the prefix is unchanged.
+
+## HomeClaw notes
+
+Things found while building the script, for anyone changing it:
+
+- Triggers are on one explicit value only; ranges go in conditions (`<`, `<=`, `>`, `>=`, joined with AND).
+- When creating, the lock states `jammed` and `unknown` must be given as `2` and `3`; HomeClaw's parser knows only `locked` and `unlocked` by name. Values read back in more than one form (`"0"` for false, words for triggers), so the script compares everything in HomeKit's numbers.
+- `automations delete <id>` removes only the rule; the scene stays and needs `delete-scene`.
+- `update-scene -`, `automations edit` and `automations rewire` change items in place and keep their ids. `update-scene` keeps a scene's "Show in Home View" setting. A trigger cannot be changed in place.
+- `import-scene` returns no id, so the script finds a new scene's id by listing.
+- `get <id>` reads live and fails as a whole if one characteristic read fails; `get --no-refresh` returns cached values, and shows the serial number as `--` until the accessory has been read live once.
+- HomeClaw on one Mac can show a rule with no trigger (`"events": []`) that the home hub still runs. The script warns about such a rule and carries on. Deleting the rule and running the script again restores it.
+- The App Store build is sandboxed, so JSON goes on stdin, not as a file path.
+
+HomeClaw's source: https://github.com/omarshahine/HomeClaw (`HomeKitManager.swift` for automations, `CharacteristicMapper.swift` for property names).

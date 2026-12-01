@@ -1,0 +1,61 @@
+"""Apple-facing switches: status, commands and requests."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
+
+from .entity import lock_device
+from .hub import HomeKitSyncConfigEntry
+from .points import OwnPoint
+from .synced_lock import SyncedLock
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: HomeKitSyncConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    for lock in entry.runtime_data.locks.values():
+        async_add_entities(
+            [PointSwitch(lock, point) for point in lock.own_points],
+            config_subentry_id=lock.subentry_id,
+        )
+
+
+class PointSwitch(SwitchEntity, RestoreEntity):
+    """A switch Apple Home reads or writes. No entity category and not hidden."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = False
+
+    def __init__(self, lock: SyncedLock, point: OwnPoint) -> None:
+        self._point = point
+        self._attr_name = point.name
+        self._attr_unique_id = point.unique_id
+        self._attr_device_info = lock_device(lock)
+        self.entity_id = f"switch.{point.object_id}"
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._point.is_on
+
+    async def async_added_to_hass(self) -> None:
+        self._point.entity = self
+        if self._point.restore and (last := await self.async_get_last_state()):
+            if last.state in (STATE_ON, STATE_OFF):
+                self._point.restore_value(last.state == STATE_ON)
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._point.entity = None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self._point.set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self._point.set(False)

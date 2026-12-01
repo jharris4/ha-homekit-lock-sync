@@ -1,0 +1,8 @@
+apple_rules:
+set_apple_locks:
+  fields:
+    locks:
+      required: true
+      example: '[{"id": "4F1C…", "name": "Front Door", "room": "Hall", "model": "be499WB", "device_id": "12:34:56:78:9A:BC"}]'
+      selector:
+        object:

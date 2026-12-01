@@ -1,0 +1,16 @@
+{
+  "domain": "homekit_lock_sync",
+  "name": "HomeKit Lock Sync",
+  "after_dependencies": ["input_boolean"],
+  "categories": ["security_safety.locks_access"],
+  "codeowners": ["@jharris4"],
+  "config_flow": true,
+  "dependencies": ["zeroconf"],
+  "documentation": "https://github.com/jharris4/ha-homekit-lock-sync",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/jharris4/ha-homekit-lock-sync/issues",
+  "requirements": ["icmplib>=3.0.4"],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
