@@ -116,7 +116,7 @@ At start, the switches are restored from Home Assistant's restore cache before a
 
 ## The Apple side
 
-The integration's `homekit_lock_sync.apple_rules` action returns the scenes and rules the configured locks need, as JSON. It is the single source of that list; the Mac script reads it over Home Assistant's REST API and applies it with HomeClaw. Every name starts with `zz HKLS ` (it sorts last, is easy to find, keeps Siri from matching a scene by accident, and is how the script knows what it owns).
+The integration's `homekit_lock_sync.apple_rules` action returns the scenes and rules the configured locks need, as JSON. It is the single source of that list; the Mac script reads it over Home Assistant's REST API and applies it with HomeClaw. Every name starts with `zz HKLS ` (it sorts last, is easy to find, is meant to keep Siri from matching a scene by accident (not tested), and is how the script knows what it owns).
 
 Every rule made outside the Home app needs a visible scene for its action: the hidden, rule-owned action sets the Home app uses need a private entitlement only Apple's Home app has. So answers go to shared dimmers, and the answer scenes are shared by all locks.
 
