@@ -118,6 +118,8 @@ Only `synced_lock.py` sets the key, so a command switch turned on by anything el
 - The key is cleared when the entry loads and before it unloads, so a command pending at a reload leaves nothing set.
 - At rest Apple's copy of the brightness is 1 % after a clear and 100 % after a restart (what HomeKit Bridge gives a light it has only seen off). Neither is a key value, and the rule also needs the key on.
 
+Tried in one home (three locks, Home Assistant 2026.11.3): the hub had the key in time for 14 commands of 14, and the status came back 4.7 to 6.7 s after the switch turned on. A write to the key from outside was put back within 2 ms. What the trial could not show is whether a command switch turned on from outside reaches the home hub at all: Home Assistant turns it off about 1 ms later, and the batch then carries only "off". So a door that stays locked after such a tap may mean the rule's conditions failed or the rule never fired.
+
 An adopted command helper has no rule from the script and no key: it is turned on at once, and a helper turned on by something else is followed as a command. A lock with both commands adopted has no key dimmer.
 
 ## Reports and settling
@@ -159,5 +161,6 @@ Things found while building the script, for anyone changing it:
 - `get <id>` reads live and fails as a whole if one characteristic read fails; `get --no-refresh` returns cached values, and shows the serial number as `--` until the accessory has been read live once.
 - HomeClaw on one Mac can show a rule with no trigger (`"events": []`) that the home hub still runs. The script warns about such a rule and carries on. Deleting the rule and running the script again restores it.
 - The App Store build is sandboxed, so JSON goes on stdin, not as a file path.
+- A condition on a bridged light's `power` and `brightness` (`==`) is accepted, and `automations edit` adds conditions to a rule that had none.
 
 HomeClaw's source: https://github.com/omarshahine/HomeClaw (`HomeKitManager.swift` for automations, `CharacteristicMapper.swift` for property names).

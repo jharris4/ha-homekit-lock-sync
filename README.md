@@ -162,6 +162,8 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 - A lock that uses existing helpers for its commands. It has those helpers and your own automations in place of the switches and the rules, and no key: whatever turns a helper on moves the door.
 - An install updated from 0.1.0, until the Mac script has been run again (see [Updating](#updating)).
 
+**What has been tried.** In one home with three locks, with the key conditions in place: every lock and unlock from Home Assistant moved the door (14 of 14, each confirmed in 6 to 9 s). A tap on the unlock switch's tile, the key dragged to a value by hand, and the key set to the unlock value with the switch turned on 0.2 s later through HomeClaw each left the door locked. Not tried: Siri, and a scene built to set the key and the switch together.
+
 **Who can unlock a door, in Home Assistant:**
 
 - Any user, administrator or not, through the lock entity. Home Assistant lets every user control every entity.
