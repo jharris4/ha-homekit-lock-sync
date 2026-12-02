@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .const import APPLE_PREFIX, BATTERY_BANDS, STATE_ANSWERS, AppleState
+from .const import APPLE_PREFIX, BATTERY_BANDS, KEY_VALUES, STATE_ANSWERS, AppleState, Command
 
 CATEGORY_LOCK = "lock"
 CATEGORY_SWITCH = "switch"
@@ -49,6 +49,8 @@ class LockSpec:
     # The jammed and unknown switches, which a lock has only beside its own status.
     jammed: Bridged | None = None
     unknown: Bridged | None = None
+    # The key dimmer, which a lock has unless both its commands are adopted.
+    command_key: Bridged | None = None
 
 
 def _lock(apple_name: str) -> dict[str, str]:
@@ -193,21 +195,29 @@ def build_apple_rules(
                         scene,
                     )
                 )
-        for adopted, switch, verb, target in (
-            (lock.lock_command_adopted, lock.lock_command, "lock", TARGET_LOCKED),
-            (lock.unlock_command_adopted, lock.unlock_command, "unlock", TARGET_UNLOCKED),
+        for adopted, switch, command, target in (
+            (lock.lock_command_adopted, lock.lock_command, Command.LOCK, TARGET_LOCKED),
+            (lock.unlock_command_adopted, lock.unlock_command, Command.UNLOCK, TARGET_UNLOCKED),
         ):
             if adopted:
                 continue
-            scene = f"{p} {a} {verb}"
+            assert lock.command_key is not None
+            key = _bridged(lock.command_key, CATEGORY_LIGHT)
+            scene = f"{p} {a} {command}"
             scenes.append(
                 {"name": scene, "actions": [_action(_lock(a), "lock_target_state", target)]}
             )
+            # The switch alone moves no door: the lock's key must be on, at the
+            # brightness Home Assistant sets for this command and nothing else does.
             rules.append(
                 _rule(
-                    f"{p} {a} {verb} command",
+                    f"{p} {a} {command} command",
                     _trigger(_bridged(switch, CATEGORY_SWITCH), "power", "true"),
                     scene,
+                    [
+                        _condition(key, "power", "==", "true"),
+                        _condition(key, "brightness", "==", KEY_VALUES[command]),
+                    ],
                 )
             )
 

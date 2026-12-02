@@ -36,8 +36,8 @@ def unexpose_new_entity(hass: HomeAssistant, entity_id: str) -> None:
     """Expose a new Apple-facing entity to no voice assistant.
 
     Switches and lights are exposed by default when an assistant has "Expose new
-    entities" on, and `switch.hkls_<door>_unlock` would let a voice command unlock the
-    door. Called once, when the entity is first added, so a later choice to expose it
+    entities" on, and a voice command could then write them: a status switch turned on
+    shows an unlocked door as locked. Called once, when the entity is first added, so a later choice to expose it
     stays. The core integration `homeassistant` always sets up the exposure store; only
     a bare test core lacks it.
     """

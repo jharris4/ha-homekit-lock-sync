@@ -18,6 +18,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .apple_locks import AppleLock, async_get_apple_locks
+from .command_key import CommandKey
 from .const import DOMAIN, RequestKind
 from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub
 from .points import Point
@@ -107,7 +108,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 def apple_rules_for(hub: Hub) -> dict:
     """The scene and rule list for the hub's locks, named as Apple Home shows them."""
 
-    def bridged(point: Point | AnswerChannel) -> Bridged:
+    def bridged(point: Point | AnswerChannel | CommandKey) -> Bridged:
         name = point.apple_name if isinstance(point, Point) else point.name
         return Bridged(name, point.homekit_serial)
 
@@ -124,6 +125,7 @@ def apple_rules_for(hub: Hub) -> dict:
             unlock_command_adopted=lock.unlock_command.adopted,
             state_request=bridged(lock.state_request),
             battery_request=bridged(lock.battery_request),
+            command_key=bridged(lock.command_key) if lock.command_key is not None else None,
         )
         for lock in hub.locks.values()
     ]
@@ -172,7 +174,10 @@ async def _async_reload(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> N
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> bool:
-    """Unload the entities; the hub stops through async_on_unload."""
+    """Unload the entities; the hub stops through async_on_unload. The keys are cleared
+    first, while their entities can still tell HomeKit Bridge."""
+    for lock in entry.runtime_data.locks.values():
+        lock.async_release_key()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

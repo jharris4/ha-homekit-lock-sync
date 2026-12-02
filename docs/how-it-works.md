@@ -31,6 +31,7 @@ Per lock, with `<door>` the key made from the lock's name when it is added (it c
 | `switch.hkls_<door>_status` | Apple-facing. Apple sets it on when locked. |
 | `switch.hkls_<door>_jammed`, `switch.hkls_<door>_unknown` | Apple-facing. Apple sets one on when the lock reports jammed or unknown. |
 | `switch.hkls_<door>_lock`, `switch.hkls_<door>_unlock` | Apple-facing. Home Assistant turns one on to command the lock. |
+| `light.hkls_<door>_command_key` | Apple-facing dimmer. Home Assistant holds it at the command's brightness while it sends a command; the command rules check it. Not for a lock with both commands adopted. |
 | `switch.hkls_<door>_state_request`, `switch.hkls_<door>_battery_request` | Apple-facing. Home Assistant turns one on to ask. |
 
 Shared by all locks:
@@ -42,7 +43,7 @@ Shared by all locks:
 | `binary_sensor.homekit_lock_sync_link` | On while requests are being answered. |
 | `sensor.homekit_lock_sync_last_sync` | Time of the last answered request. |
 
-The Apple-facing entities have plain friendly names ("Front Door Lock status"), because that is the name Apple Home shows. They have no entity category. They are created hidden, and those of an install from 0.1.0 are hidden once, at the update; a later choice to show one is kept. Hidden keeps them off automatic dashboards and out of area, device and label targets. HomeKit Bridge shares a hidden entity only when its filter includes it by entity id or by glob, not by domain alone. When first created, each is set not exposed to any voice assistant (Assist, and Alexa and Google through Home Assistant Cloud): switches and lights are otherwise exposed by default when an assistant has "Expose new entities" on, and `switch.hkls_<door>_unlock` would let a voice command unlock the door. This is done once, so a later choice to expose one is kept. Each lock is a config subentry of one config entry, which holds the shared options.
+The Apple-facing entities have plain friendly names ("Front Door Lock status"), because that is the name Apple Home shows. They have no entity category. They are created hidden, and those of an install from 0.1.0 are hidden once, at the update; a later choice to show one is kept. Hidden keeps them off automatic dashboards and out of area, device and label targets. HomeKit Bridge shares a hidden entity only when its filter includes it by entity id or by glob, not by domain alone. When first created, each is set not exposed to any voice assistant (Assist, and Alexa and Google through Home Assistant Cloud): switches and lights are otherwise exposed by default when an assistant has "Expose new entities" on, and a voice command could then write them (a status switch turned on shows an unlocked door as locked). This is done once, so a later choice to expose one is kept. Each lock is a config subentry of one config entry, which holds the shared options.
 
 ### Adopting existing helpers
 
@@ -106,7 +107,18 @@ What is kept: each lock's instance name, last address, whether it has ever repli
 
 ## Commands
 
-A lock command reports `locking` (or `unlocking`), turns the command switch on (off first, so Apple sees it turn on) and starts a 20 s timeout. An Apple Home rule on that switch runs a scene that sets the lock's target state. When the status report reaches the target, the command ends and its switch goes off. On timeout, the switch goes off, a warning is logged and the lock's state is requested. A jam ends a command at once. Commands are never retried.
+A lock command reports `locking` (or `unlocking`), sets the lock's key dimmer to the command's brightness (37 % for lock, 73 % for unlock) and starts a 20 s timeout. 0.75 s later it turns the command switch on. An Apple Home rule on that switch, with the conditions that the key is on and at that brightness, runs a scene that sets the lock's target state. When the status report reaches the target, the command ends: the key is cleared (1 %, then off, as an answer dimmer is reset) and the switch goes off. On timeout the same happens, a warning is logged and the lock's state is requested. A jam ends a command at once. A new command replaces a pending one: the key changes to its value and the 0.75 s starts again, so a command replaced in that time never turns its switch on. Commands are never retried.
+
+The 0.75 s is there because HomeKit Bridge sends changes to a controller in batches, at most 0.5 s after the first change, with only the last value of each characteristic (HAP-python's `EVENT_COALESCE_TIME_WINDOW`). After 0.75 s the key has gone out in an earlier batch than the switch.
+
+Only `synced_lock.py` sets the key, so a command switch turned on by anything else meets a rule whose conditions fail:
+
+- Whatever is written to the key from outside (on, off or a brightness) is answered by writing 1 % and then what the key should be: off at rest, the held value during a command. HomeKit Bridge keeps a value a controller wrote until Home Assistant writes a state that differs, hence the 1 % in between. Inside Home Assistant this takes about 10 ms; Apple's copy follows with the next batch.
+- One of the lock's own command switches turned on by anything but the lock is turned off again, with a warning, and no command starts.
+- The key is cleared when the entry loads and before it unloads, so a command pending at a reload leaves nothing set.
+- At rest Apple's copy of the brightness is 1 % after a clear and 100 % after a restart (what HomeKit Bridge gives a light it has only seen off). Neither is a key value, and the rule also needs the key on.
+
+An adopted command helper has no rule from the script and no key: it is turned on at once, and a helper turned on by something else is followed as a command. A lock with both commands adopted has no key dimmer.
 
 ## Reports and settling
 
@@ -127,7 +139,7 @@ Per lock with its own status (20 rules, 6 scenes):
 - `zz HKLS <lock> locked`, `… unlocked`, `… jammed`, `… unknown`: on the state request, with a condition on the lock's current state, each linked to its shared answer scene. Exactly one matches.
 - `zz HKLS <lock> battery 10` to `… battery 100`: on the battery request, with a battery-range condition.
 - `zz HKLS <lock> reports locked`, `… unlocked`, `… jammed`, `… unknown`: on the lock's current state, each linked to the lock's scene `zz HKLS <lock> status on`, `… status off`, `… status jammed` or `… status unknown`, which write the three switches.
-- `zz HKLS <lock> lock command` and `… unlock command`: on the command switch, linked to the scenes `zz HKLS <lock> lock` and `… unlock`, which set the lock's target state. Running either scene moves the door.
+- `zz HKLS <lock> lock command` and `… unlock command`: on the command switch, with two conditions on the lock's key dimmer (on, and brightness 37 for lock or 73 for unlock; see [Commands](#commands)), linked to the scenes `zz HKLS <lock> lock` and `… unlock`, which set the lock's target state. Running either scene moves the door, with no condition.
 
 A lock with an adopted status has only the two state rules (`== locked` and `!= locked`) and the ten battery rules; its existing Home-app automations do the rest.
 

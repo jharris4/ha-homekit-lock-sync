@@ -49,6 +49,11 @@ def lock_spec(apple_name: str = "Front Door", adopted: bool = True) -> LockSpec:
         battery_request=Bridged(
             f"{apple_name} Lock battery request", f"switch.hkls_{key}_battery_request"
         ),
+        command_key=(
+            None
+            if adopted
+            else Bridged(f"{apple_name} Lock command key", f"light.hkls_{key}_command_key")
+        ),
     )
 
 
@@ -94,6 +99,7 @@ ACCESSORIES = [
     accessory("SW-BATT", "Front Door Lock battery request", "switch", bridge=HA_BRIDGE),
     accessory("LT-STATE", "HKLS state answer", "lightbulb", bridge=HA_BRIDGE),
     accessory("LT-BATT", "HKLS battery answer", "lightbulb", bridge=HA_BRIDGE),
+    accessory("LT-KEY", "Front Door Lock command key", "lightbulb", bridge=HA_BRIDGE),
     # Another bridge's lamp with the same name: never looked at for a serial number.
     accessory("LT-CASETA", "HKLS state answer", "lightbulb", bridge=OTHER_BRIDGE),
 ]
@@ -111,6 +117,7 @@ SERIALS = {
     "SW-BATT": "switch.hkls_front_door_battery_request",
     "LT-STATE": "light.hkls_state_answer",
     "LT-BATT": "light.hkls_battery_answer",
+    "LT-KEY": "light.hkls_front_door_command_key",
     "LT-CASETA": "light.hkls_state_answer",
 }
 
@@ -985,6 +992,70 @@ def test_apply_updates_in_order_and_keeps_ids(tmp_path) -> None:
     lines.clear()
     assert hkls_apply.run(_new(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
     assert "Nothing to change." in lines
+
+
+def test_update_from_0_1_0_adds_the_key_conditions_in_place(tmp_path) -> None:
+    """In a home with the rules of 0.1.0 the two command rules have no condition. The
+    new list gives each its two key conditions in place, by id, and changes nothing
+    else."""
+    before = wanted(lock_spec(adopted=False))
+    p = "zz HKLS Front Door"
+    for rule in before["rules"]:
+        if rule["name"] in (f"{p} lock command", f"{p} unlock command"):
+            rule["conditions"] = []
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE])
+    args = _args(tmp_path, apply=True, wanted_list=before)
+    assert hkls_apply.run(args, HomeClaw(CLI, runner=fake), lambda _: None) == 0
+    ids_before = {x["name"]: x["id"] for x in fake.scenes + fake.automations}
+    fake.commands.clear()
+
+    lines: list[str] = []
+    assert hkls_apply.run(_new(tmp_path), HomeClaw(CLI, runner=fake), lines.append) == 0
+    text = "\n".join(lines)
+    assert "Scenes: 0 to create, 0 to change, 20 unchanged, 0 no longer wanted" in text
+    assert "Rules: 0 to create, 2 to change, 18 unchanged, 0 no longer wanted" in text
+    assert (
+        f"  ~ {p} unlock command: conditions were none; now "
+        "Front Door Lock command key power == 1 and "
+        "Front Door Lock command key brightness == 73"
+    ) in text
+    assert fake.writes() == []
+
+    assert hkls_apply.run(_new(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
+    writes = fake.writes()
+    assert [c[:2] for c in writes] == [["automations", "edit"]] * 2
+    rules = {a["name"]: a for a in fake.automations}
+    assert {c[2] for c in writes} == {
+        rules[f"{p} lock command"]["id"],
+        rules[f"{p} unlock command"]["id"],
+    }
+    for command, value in (("lock", "37"), ("unlock", "73")):
+        conditions = rules[f"{p} {command} command"]["conditions"]
+        assert [(c["accessory_id"], c["property"], c["operator"]) for c in conditions] == [
+            ("LT-KEY", "power", "=="),
+            ("LT-KEY", "brightness", "=="),
+        ]
+        assert hkls_apply.homekit_number("power", conditions[0]["value"]) == "1"
+        assert conditions[1]["value"] == value
+    assert {x["name"]: x["id"] for x in fake.scenes + fake.automations} == ids_before
+
+    lines.clear()
+    assert hkls_apply.run(_new(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert "Nothing to change." in lines
+
+
+def test_key_not_shared_stops_the_script(tmp_path) -> None:
+    """A bridge that does not share the key yet (a UI bridge where it was not picked):
+    the script names the missing accessory and changes nothing."""
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE])
+    fake.accessories = [a for a in fake.accessories if a["id"] != "LT-KEY"]
+    lines: list[str] = []
+    assert hkls_apply.run(_new(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) != 0
+    assert any(
+        'no lightbulb accessory with serial number "light.hkls_front_door_command_key"' in line
+        for line in lines
+    )
+    assert fake.writes() == []
 
 
 def test_changed_trigger_is_refused(tmp_path) -> None:

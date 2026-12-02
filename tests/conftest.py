@@ -320,7 +320,10 @@ class FakeApple:
     rules locked and not locked, 100 and 50.
     Battery rules: battery request on -> battery answer at the band.
     Command and report rules: lock command on -> lock locks -> the lock reports locked,
-    and the same for unlock. A report on a lock with its own switches runs its scene,
+    and the same for unlock. The rule on one of the integration's own command switches
+    has the key conditions: it runs only while the lock's key dimmer is on at the
+    command's brightness. `keyed = False` gives the rules of version 0.1.0, which have no
+    condition. A report on a lock with its own switches runs its scene,
     which writes the status, jammed and unknown switches one at a time, in `order` and
     `gap` seconds apart; on a lock with an adopted status helper it sets the helper on
     for locked and off for anything else. The switch ids follow the integration's own
@@ -334,6 +337,7 @@ class FakeApple:
         self.command_ids: dict[str, tuple[str, str]] = {}
         self.answering = True
         self.answer_value_override: int | None = None
+        self.keyed = True
         # The order of a scene's writes, as indexes into (status, jammed, unknown), and
         # the seconds between them.
         self.order: tuple[int, int, int] = (0, 1, 2)
@@ -388,11 +392,24 @@ class FakeApple:
                     )
             elif entity_id in self._command_ids(key) and lock.obeys and lock.reachable:
                 locking = entity_id == self._command_ids(key)[0]
+                if not self._key_fits(key, locking):
+                    continue
                 if locking and lock.jams:
                     self.report(key, JAMMED)
                 else:
                     lock.jammed = lock.unknown = False
                     self.report(key, LOCKED if locking else UNLOCKED)
+
+    def _key_fits(self, key: str, locking: bool) -> bool:
+        """The conditions of a command rule: none for an adopted helper or with the old
+        rules; otherwise the key is on, at 37 % for lock or 73 % for unlock. HomeKit
+        Bridge gives Apple the brightness as round(brightness / 255 * 100)."""
+        if key in self.command_ids or not self.keyed:
+            return True
+        state = self.hass.states.get(f"light.hkls_{key}_command_key")
+        if state is None or state.state != STATE_ON:
+            return False
+        return round(state.attributes["brightness"] / 255 * 100) == (37 if locking else 73)
 
     def report(self, key: str, state: str) -> None:
         """The lock reports state, and its report rule runs."""

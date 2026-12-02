@@ -116,3 +116,17 @@ class Command(StrEnum):
 
     LOCK = "lock"
     UNLOCK = "unlock"
+
+
+# A lock's command key: the brightness, in percent, its key dimmer holds while Home
+# Assistant sends the command. The Apple rule on a command switch has a condition on it,
+# so a switch turned on by anything else moves no door. The same for every lock, since
+# each lock has a key of its own. Neither is a value the key has at rest: 1 % after it
+# is cleared (RESET_BRIGHTNESS), and 100 % after a restart, which is the brightness
+# HomeKit Bridge gives a light it has only seen off.
+KEY_VALUES: Final = {Command.LOCK: 37, Command.UNLOCK: 73}
+# How long the key is set before the command switch turns on. HomeKit Bridge sends
+# changes to Apple in batches, at most 0.5 s after the first one (HAP-python's
+# EVENT_COALESCE_TIME_WINDOW), so after this long the key has gone out in an earlier
+# batch than the switch.
+KEY_LEAD: Final = timedelta(seconds=0.75)

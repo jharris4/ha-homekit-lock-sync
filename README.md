@@ -99,7 +99,7 @@ python3.14 -m venv .venv
 
 6. Add each lock with "Add lock": pick it from the list, or choose "Enter manually" (or skip step 5) and type its name in Apple Home. Then check its name in Home Assistant, which makes the entity ids, and optionally pick existing helpers to keep using. The last step, "Reachability check", asks which lock on the Thread network it is (see below); the match is chosen for you when the script sent the lock's device id, or when its model is the only one of its kind, and "No reachability check" is always offered.
 
-   The Apple-facing entities (`switch.hkls_…` and `light.hkls_…`) are exposed to no voice assistant: the integration sets that when it creates them. Otherwise, with "Expose new entities" on (Settings → Voice assistants), Home Assistant would expose them, and `switch.hkls_<door>_unlock` would let a voice command unlock the door. Keep them that way; Settings → Voice assistants → Expose shows what is exposed. Home Assistant does not expose a lock by default, as a security device; whether to expose the lock entity itself is up to you.
+   The Apple-facing entities (`switch.hkls_…` and `light.hkls_…`) are exposed to no voice assistant: the integration sets that when it creates them. Otherwise, with "Expose new entities" on (Settings → Voice assistants), Home Assistant would expose them, and a voice command could write them: a status switch turned on shows an unlocked door as locked (see [Security](#security)). Keep them that way; Settings → Voice assistants → Expose shows what is exposed. Home Assistant does not expose a lock by default, as a security device; whether to expose the lock entity itself is up to you.
 
    The integration also creates them hidden. That keeps them off automatic dashboards and out of actions aimed at an area, a device or a label. A card or an action that names a hidden entity still works.
 
@@ -138,7 +138,11 @@ Requirements:
 1. Install the update from Settings → Updates when the Marketplace offers one, or copy the new `custom_components/homekit_lock_sync/` over the old one by hand. Then restart Home Assistant (a reload does not load new code; after a Marketplace update, a repair under Settings → System → Repairs offers the restart). If the update adds Apple-facing entities, HomeKit Bridge shares them at that restart; move them to the room of the others in Apple Home.
 
    **Updating from 0.1.0:** check your bridge first. The update hides the Apple-facing entities of an existing install, once (step 6). A bridge that includes them by glob or by entity id keeps sharing them. A bridge that shares whole domains stops sharing them at the restart: the accessories leave Apple Home and every lock goes unavailable. Add them to that bridge's filter (see the top of [Setting up](#setting-up)) before you update.
+
+   The update also adds one Apple-facing dimmer for each lock that has its own command switches, `light.hkls_<door>_command_key` (see [Security](#security)). The globs cover it; with a bridge set up in the UI, pick it by hand and restart again. Move it to the room of the others.
 2. On the Mac, run the script's dry run, then `--apply` (step 8). An update can change what the Apple side needs, and the script brings existing scenes and rules up to date in place, keeping their ids, as well as creating what is new. A scene updated in place keeps its "Show in Home View" setting.
+
+   **Updating from 0.1.0:** this run gives each command rule its key conditions (two rules changed for each lock). Until then locking and unlocking from Home Assistant work as before, and the command switches are not yet protected by the key.
 3. Reload the Home Assistant page with a hard refresh (Cmd-Shift-R or Ctrl-Shift-R), or restart the companion app. The browser keeps the integration's form text from before the update, so until then a new form step shows raw field names (such as `apple_lock`) and no title or description.
 
 Adding a lock later is steps 5 to 9 again, plus picking its new entities in the bridge's options if the bridge was set up in the UI.
@@ -149,31 +153,39 @@ A lock added before the reachability check existed gets it through its "Reconfig
 
 This integration adds ways to lock and unlock a door that Apple Home does not have on its own. Know them before you install it.
 
-**How a door is moved.** For each lock, Home Assistant shares two ordinary switches with Apple Home, `switch.hkls_<door>_lock` and `switch.hkls_<door>_unlock`, shown there as "<Name> Lock action lock" and "<Name> Lock action unlock". An Apple Home rule locks or unlocks the door whenever one of them turns on, whatever turned it on. Apple Home treats a lock as a secured accessory and a switch as an ordinary one, so the checks it applies to a lock do not apply to these switches. A lock that uses existing helpers for its commands has those helpers and your own automations in their place, and the same holds for them.
+**How a door is moved.** For each lock, Home Assistant shares two ordinary switches with Apple Home, `switch.hkls_<door>_lock` and `switch.hkls_<door>_unlock`, shown there as "<Name> Lock action lock" and "<Name> Lock action unlock", and one dimmer, `light.hkls_<door>_command_key` ("<Name> Lock command key"). An Apple Home rule locks or unlocks the door when one of the switches turns on, but only while the key dimmer is on at one exact brightness, a different one for each command. Apple Home treats a lock as a secured accessory and a switch as an ordinary one, so the checks it applies to a lock do not apply to these switches; the key stands in for them.
+
+**The key.** Only the lock entity in Home Assistant sets it: just before it turns a command switch on, until the command ends. A key written by anything else is put back at once, and a command switch turned on by anything else is turned off again with a warning in the log. So a tap on a switch's tile, a voice command or a scene that turns the switch on moves no door. The key does not cover:
+
+- The scenes `zz HKLS <lock> lock` and `… unlock` (step 9). Running either moves the door.
+- A scene or automation built to set the key's brightness and turn the switch on together. Apple Home's copy of the key is corrected within about half a second, so this does not happen by accident, and whoever can build it there is a resident who can unlock the lock itself.
+- A lock that uses existing helpers for its commands. It has those helpers and your own automations in place of the switches and the rules, and no key: whatever turns a helper on moves the door.
+- An install updated from 0.1.0, until the Mac script has been run again (see [Updating](#updating)).
 
 **Who can unlock a door, in Home Assistant:**
 
-- Any user, administrator or not, through the lock entity or the unlock switch. Home Assistant lets every user control every entity.
-- Any automation, script or dashboard that turns the unlock switch on. The switch is hidden, which keeps it off automatic dashboards and out of actions aimed at an area, a device or a label; anything that names the entity still reaches it.
-- Anything that shares the switch outside Home Assistant: a voice assistant it is exposed to (step 6), a second HomeKit Bridge, or another integration that shares every switch.
+- Any user, administrator or not, through the lock entity. Home Assistant lets every user control every entity.
+- Any automation, script or dashboard that uses the lock entity. Turning the unlock switch on directly moves nothing.
+- Whatever the lock entity is shared with outside Home Assistant: a voice assistant it is exposed to (step 6), or a bridge or integration that shares locks.
 
 **Who can unlock a door, in Apple Home:**
 
-- Every resident of the home, by tapping the unlock switch's tile in the Home app. A resident can unlock the lock itself too, so this gives them nothing new, but a tile is easy to tap by mistake.
-- Any automation or scene in the home that turns the switch on, including one another resident makes. It runs without asking anyone.
-- Anyone who runs the scene `zz HKLS <lock> unlock` (step 9).
-- **Siri: assume anyone who can speak to it.** Apple says Siri unlocks a door only after the device is unlocked. Nothing says that holds for a switch, and people report using a switch in exactly this way to get round the check. So assume that anyone who can speak to a HomePod, hold an Apple TV remote or pick up a resident's locked iPhone can unlock the door by asking Siri to turn the switch on, and that a command for a whole room or the whole home ("turn on everything") turns on every switch in it. None of this has been tested with this integration.
+- Every resident of the home, through the lock itself, as without this integration.
+- Anyone who runs the scene `zz HKLS <lock> unlock` (step 9), and any automation or scene that includes it, also one another resident makes.
+- **Siri: assume anyone who can speak to it can run that scene.** Apple says Siri unlocks a door only after the device is unlocked. Whether that holds for a scene that unlocks one has not been tested with this integration. So assume that anyone who can speak to a HomePod, hold an Apple TV remote or pick up a resident's locked iPhone can unlock the door by asking Siri for the scene by its name.
+- A resident who builds a scene or automation that sets the key and turns the unlock switch on.
 - A guest should not be among them: by Apple's documentation a guest gets only the doors, locks and security accessories chosen for them, not switches. This has not been tested either.
+- For a lock with existing command helpers, which have no key: whatever turns the unlock helper on, as your own automations for it allow. Assume Siri turns a switch on from any device with no check.
 
 **False states.** The other Apple-facing entities move no door, but whoever can write them can make Home Assistant show a state that is not true. A status switch turned on shows an unlocked door as locked until the lock next reports or is next asked (every 15 minutes by default).
 
-**What you can do.** None of this stops someone who can turn the switch on; it makes accidents less likely.
+**What you can do.** The key stops a command switch turned on by accident or by voice. The rest makes other accidents less likely.
 
 - In Apple Home, put every Apple-facing accessory in a room of its own, with nothing else in it and a name nobody says, so a command for a real room does not reach them. Do not add them to scenes or automations of your own.
-- Hide the `zz HKLS` scenes (step 9).
+- Hide the `zz HKLS` scenes (step 9), and do not add the lock and unlock scenes to scenes or automations of your own.
 - In Home Assistant, keep the Apple-facing entities hidden, exposed to no voice assistant (step 6), off your dashboards, and on no bridge or integration other than the one HomeKit Bridge that serves the home with the rules.
 - In Apple Home, give "Add and Edit Accessories" only to residents you would trust with the door.
-- If a HomePod or an Apple TV stands where people you would not hand a key can speak to it, find out what Siri does with the unlock switch in your home before relying on this integration.
+- If a HomePod or an Apple TV stands where people you would not hand a key can speak to it, find out what Siri does with the scene `zz HKLS <lock> unlock` in your home before relying on this integration.
 
 ## Limitations
 
@@ -181,6 +193,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 - **State is polled, not only pushed.** Changes reach Home Assistant at once through Apple Home rules; on top of that, each lock's state is requested every 15 minutes (an option), starting 90 s after Home Assistant starts, to correct anything missed. Battery is requested every 6 hours (an option).
 - **Without the reachability check, a dead lock looks alive.** The home hubs answer a state request from the state they hold, even for a lock with its batteries out. Only the ping over Thread notices a lock that has gone silent.
 - **The reachability check needs one reply before it watches a lock, and a single lock cannot be told from the route.** A lock that has never answered a ping is never made unavailable by the check; a repair says so. A single lock that has answered and then stops goes unavailable whether the lock went silent or Home Assistant's route into Thread did (see [Reachability over Thread](#reachability-over-thread)).
+- **A command starts 0.75 s late.** Home Assistant sets the lock's key first and turns the command switch on 0.75 s later, so that Apple Home has the key before the switch.
 - **No retries.** A lock or unlock that is not confirmed within 20 s (an option) logs a warning and asks for the lock's state; it is not sent again, since a door moving late would be a surprise.
 - **Jammed and unknown need the integration's own status switch.** A lock that adopts an existing status helper shows only locked and unlocked.
 - **About 20 scenes to hide by hand** (Setting up, step 9). HomeKit gives other apps no access to "Show in Home View".

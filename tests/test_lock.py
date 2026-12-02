@@ -35,6 +35,9 @@ LOCK = "lock.front_door_lock"
 STATUS = "switch.hkls_front_door_status"
 LOCK_CMD = "switch.hkls_front_door_lock"
 UNLOCK_CMD = "switch.hkls_front_door_unlock"
+KEY = "light.hkls_front_door_command_key"
+# The key's brightness for lock (37 %) and unlock (73 %), and after it is cleared (1 %).
+KEY_LOCK, KEY_UNLOCK, KEY_RESET = 94, 186, 3
 STATE_REQ = "switch.hkls_front_door_state_request"
 JAMMED_SW = "switch.hkls_front_door_jammed"
 UNKNOWN_SW = "switch.hkls_front_door_unknown"
@@ -51,6 +54,11 @@ async def _switch(hass: HomeAssistant, entity_id: str, on: bool) -> None:
 async def _lock(hass: HomeAssistant, service: str) -> None:
     await hass.services.async_call("lock", service, {"entity_id": LOCK}, blocking=True)
     await hass.async_block_till_done()
+
+
+def _key_writes(apple: FakeApple, entity_id: str = KEY) -> list[tuple[str, int | None]]:
+    """Every state the key was written with, as (state, brightness)."""
+    return [(state, brightness) for eid, state, brightness in apple.log if eid == entity_id]
 
 
 def _states(apple: FakeApple, entity_id: str) -> list[str]:
@@ -84,25 +92,36 @@ async def test_status_drives_state(hass: HomeAssistant, freezer: FrozenDateTimeF
 
 
 async def test_lock_confirmed(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    """Lock reports locking and turns the command on; once the status has come on and the
-    switches have been quiet for a second, locking clears and the command goes off."""
+    """Lock reports locking and sets the key; 0.75 s later the command turns on. Once the
+    status has come on and the switches have been quiet for a second, locking clears,
+    the command goes off and the key is cleared."""
     await setup_entry(hass, lock_subentry("Front Door"))
     await _switch(hass, STATUS, False)
     await advance(hass, freezer, 1)
     apple = FakeApple(hass, FakeLock("front_door", locked=False))
 
     await _lock(hass, "lock")
-    assert hass.states.get(STATUS).state == "on"
     assert hass.states.get(LOCK).state == "locking"
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_LOCK
+    await advance(hass, freezer, 0.5, step=0.25, exact=True)
+    assert hass.states.get(LOCK_CMD).state == "off"
+    await advance(hass, freezer, 0.25, exact=True)
     assert hass.states.get(LOCK_CMD).state == "on"
+    assert hass.states.get(STATUS).state == "on"
     await advance(hass, freezer, 0.75, step=0.25, exact=True)
     assert hass.states.get(LOCK).state == "locking"
     await advance(hass, freezer, 0.25, exact=True)
 
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(LOCK_CMD).state == "off"
+    assert hass.states.get(KEY).state == "off"
     assert _states(apple, LOCK) == ["locking", "locked"]
     assert _states(apple, LOCK_CMD) == ["on", "off"]
+    # The key: set, then through 1 % to off.
+    assert _key_writes(apple) == [("on", KEY_LOCK), ("on", KEY_RESET), ("off", None)]
+    # It was set before the switch turned on, and cleared when the command ended.
+    order = [(eid, state) for eid, state, _ in apple.log if eid in (KEY, LOCK_CMD)]
+    assert order == [(KEY, "on"), (LOCK_CMD, "on"), (KEY, "on"), (KEY, "off"), (LOCK_CMD, "off")]
     apple.stop()
 
 
@@ -114,11 +133,13 @@ async def test_unlock_confirmed(hass: HomeAssistant, freezer: FrozenDateTimeFact
     apple = FakeApple(hass, FakeLock("front_door", locked=True))
 
     await _lock(hass, "unlock")
-    await advance(hass, freezer, 1)
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_UNLOCK
+    await advance(hass, freezer, 2)
 
     assert hass.states.get(LOCK).state == "unlocked"
     assert _states(apple, LOCK) == ["unlocking", "unlocked"]
     assert _states(apple, UNLOCK_CMD) == ["on", "off"]
+    assert _key_writes(apple) == [("on", KEY_UNLOCK), ("on", KEY_RESET), ("off", None)]
     apple.stop()
 
 
@@ -169,35 +190,239 @@ async def test_command_already_in_state_is_quiet(
 
 
 async def test_unlock_while_locking(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    """A new command replaces the pending one: its switch goes off, the other on."""
+    """A new command replaces the pending one: its switch goes off, the key changes to
+    the new command and the other switch turns on 0.75 s after that."""
     await setup_entry(hass, lock_subentry("Front Door"))
     await _switch(hass, STATUS, False)
     await advance(hass, freezer, 1)
     apple = FakeApple(hass, FakeLock("front_door", locked=False, obeys=False))
 
     await _lock(hass, "lock")
+    await advance(hass, freezer, 0.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK_CMD).state == "on"
     await _lock(hass, "unlock")
     assert hass.states.get(LOCK).state == "unlocking"
     assert hass.states.get(LOCK_CMD).state == "off"
+    assert hass.states.get(UNLOCK_CMD).state == "off"
+    await advance(hass, freezer, 0.75, step=0.25, exact=True)
     assert hass.states.get(UNLOCK_CMD).state == "on"
+    assert _key_writes(apple) == [("on", KEY_LOCK), ("on", KEY_UNLOCK)]
     apple.stop()
 
 
-async def test_lock_command_turned_on_elsewhere(
+async def test_unlock_before_the_lock_switch_turned_on(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A command switch turned on by something else is followed and reset too."""
+    """A command replaced while its key is still on the way never turns its switch on."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+
+    await _lock(hass, "lock")
+    await advance(hass, freezer, 0.5, step=0.25, exact=True)
+    await _lock(hass, "unlock")
+    await advance(hass, freezer, 0.5, step=0.25, exact=True)
+    assert hass.states.get(LOCK_CMD).state == "off"
+    assert hass.states.get(UNLOCK_CMD).state == "off"
+    await advance(hass, freezer, 0.25, exact=True)
+    assert hass.states.get(UNLOCK_CMD).state == "on"
+    await advance(hass, freezer, 1)
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert _states(apple, LOCK_CMD) == []
+    assert _key_writes(apple) == [
+        ("on", KEY_LOCK),
+        ("on", KEY_UNLOCK),
+        ("on", KEY_RESET),
+        ("off", None),
+    ]
+    apple.stop()
+
+
+async def test_timeout_clears_the_key(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """The key is held until the command ends, here by its timeout."""
     await setup_entry(hass, lock_subentry("Front Door"))
     await _switch(hass, STATUS, False)
     await advance(hass, freezer, 1)
     apple = FakeApple(hass, FakeLock("front_door", locked=False, obeys=False))
 
-    await _switch(hass, LOCK_CMD, True)
-    assert hass.states.get(LOCK).state == "locking"
-    await advance(hass, freezer, 20)
-    assert hass.states.get(LOCK_CMD).state == "off"
-    assert hass.states.get(LOCK).state == "unlocked"
+    await _lock(hass, "lock")
+    await advance(hass, freezer, 19)
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_LOCK
+    await advance(hass, freezer, 1)
+    assert hass.states.get(KEY).state == "off"
+    assert _key_writes(apple) == [("on", KEY_LOCK), ("on", KEY_RESET), ("off", None)]
     apple.stop()
+
+
+async def test_command_with_the_rules_of_0_1_0(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """After the update and before the Mac script has run, the Apple rules have no key
+    condition. A command works as before."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+    apple.keyed = False
+
+    await _lock(hass, "unlock")
+    await advance(hass, freezer, 2)
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert apple.locks["front_door"].locked is False
+    apple.stop()
+
+
+async def test_own_command_switch_turned_on_elsewhere_moves_nothing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One of the lock's own command switches turned on by anything but the lock moves
+    no door: the key is at rest, so the Apple rule's condition fails. The switch is
+    turned off again, no command starts, and a warning says so."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+
+    with caplog.at_level(logging.WARNING):
+        await _switch(hass, UNLOCK_CMD, True)
+    assert "Front Door: unlock switch turned on from outside" in caplog.text
+    assert hass.states.get(UNLOCK_CMD).state == "off"
+    assert _states(apple, UNLOCK_CMD) == ["on", "off"]
+    assert hass.states.get(LOCK).state == "locked"
+    await advance(hass, freezer, 25)
+    assert apple.locks["front_door"].locked is True
+    assert _states(apple, LOCK) == []
+    assert _key_writes(apple) == []
+    apple.stop()
+
+
+async def test_other_locks_switch_while_a_command_is_pending(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """While one lock's key is set, another lock's command switch turned on from outside
+    still moves nothing: each rule checks its own lock's key."""
+    await setup_entry(hass, lock_subentry("Front Door"), lock_subentry("Side Gate"))
+    for status in (STATUS, "switch.hkls_side_gate_status"):
+        await _switch(hass, status, True)
+    await advance(hass, freezer, 1)
+    front = FakeLock("front_door", locked=True, obeys=False)
+    apple = FakeApple(hass, front, FakeLock("side_gate", locked=True))
+
+    await _lock(hass, "unlock")
+    await advance(hass, freezer, 0.75, step=0.25, exact=True)
+    assert hass.states.get(UNLOCK_CMD).state == "on"
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_UNLOCK
+    await _switch(hass, "switch.hkls_side_gate_unlock", True)
+    await advance(hass, freezer, 2)
+    assert apple.locks["side_gate"].locked is True
+    assert hass.states.get("lock.side_gate_lock").state == "locked"
+    assert hass.states.get("switch.hkls_side_gate_unlock").state == "off"
+    assert hass.states.get("light.hkls_side_gate_command_key").state == "off"
+    apple.stop()
+
+
+async def test_same_switch_from_outside_while_its_key_is_on_the_way(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The command's own switch turned on from outside before the lock turns it on is
+    turned off like any other; the lock still turns it on when the lead time is over."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+    apple.keyed = False  # the fake cannot tell this turn-on from the lock's own
+    apple.locks["front_door"].obeys = False
+
+    await _lock(hass, "unlock")
+    with caplog.at_level(logging.WARNING):
+        await _switch(hass, UNLOCK_CMD, True)
+    assert "unlock switch turned on from outside" in caplog.text
+    assert hass.states.get(UNLOCK_CMD).state == "off"
+    assert hass.states.get(LOCK).state == "unlocking"
+    await advance(hass, freezer, 0.75, step=0.25, exact=True)
+    assert hass.states.get(UNLOCK_CMD).state == "on"
+    apple.stop()
+
+
+async def test_key_written_from_outside_is_put_back(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Whatever is written to the key from outside, it goes back at once to what it
+    should be, through 1 % so HomeKit Bridge sees a change: off at rest, the held value
+    during a command."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True, obeys=False))
+
+    async def write(service: str, **data: int) -> None:
+        await hass.services.async_call(
+            "light", service, {"entity_id": KEY, **data}, blocking=True
+        )
+        await hass.async_block_till_done()
+
+    # At rest: the unlock value, a plain turn-on (a tap on the tile) and a turn-off.
+    for service, data in (("turn_on", {"brightness_pct": 73}), ("turn_on", {}), ("turn_off", {})):
+        apple.log.clear()
+        await write(service, **data)
+        assert _key_writes(apple) == [("on", KEY_RESET), ("off", None)], (service, data)
+    # The value alone, with the switch, still moves nothing: the key was already back.
+    await write("turn_on", brightness_pct=73)
+    apple.locks["front_door"].obeys = True
+    await _switch(hass, UNLOCK_CMD, True)
+    await advance(hass, freezer, 2)
+    assert apple.locks["front_door"].locked is True
+
+    # During a command: back to the held value.
+    apple.locks["front_door"].obeys = False
+    await _lock(hass, "lock")
+    for service, data in (("turn_on", {"brightness_pct": 73}), ("turn_off", {})):
+        apple.log.clear()
+        await write(service, **data)
+        assert _key_writes(apple) == [("on", KEY_RESET), ("on", KEY_LOCK)], (service, data)
+    apple.stop()
+
+
+async def test_key_is_cleared_at_unload_and_reload(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A command pending when the entry unloads leaves no key set, and its switch never
+    turns on. After a reload the key is written at rest again, which also corrects
+    HomeKit Bridge's copy."""
+    entry = await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+
+    await _lock(hass, "unlock")
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_UNLOCK
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _key_writes(apple)[:3] == [("on", KEY_UNLOCK), ("on", KEY_RESET), ("off", None)]
+    await advance(hass, freezer, 2)
+    assert _states(apple, UNLOCK_CMD) in ([], ["unavailable"])
+    assert apple.locks["front_door"].locked is True
+
+    apple.log.clear()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(KEY).state == "off"
+    assert _key_writes(apple)[-2:] == [("on", KEY_RESET), ("off", None)]
+    apple.stop()
+
+
+def test_key_values_reach_apple_as_written() -> None:
+    """The key's brightness, converted as HomeKit Bridge does, is the percent the Apple
+    rule compares with; and no key value is one the key has at rest (1 % after a clear,
+    100 % after a restart)."""
+    from custom_components.homekit_lock_sync.command_key import pct_to_brightness
+    from custom_components.homekit_lock_sync.const import KEY_VALUES, RESET_BRIGHTNESS
+
+    for pct in KEY_VALUES.values():
+        assert round(pct_to_brightness(pct) / 255 * 100) == pct
+    assert len(set(KEY_VALUES.values())) == len(KEY_VALUES)
+    assert not {round(RESET_BRIGHTNESS / 255 * 100), 100} & set(KEY_VALUES.values())
 
 
 HELPERS = {
@@ -244,6 +469,39 @@ async def test_adopted_helpers(hass: HomeAssistant, freezer: FrozenDateTimeFacto
     await _switch(hass, ADOPTED["lock_entity"], True)
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(ADOPTED["lock_entity"]).state == "off"
+    apple.stop()
+
+
+async def test_one_adopted_command_beside_an_own_one(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """With only the lock command adopted, unlock goes through the key and lock does
+    not: the helper turns on at once, is still followed when turned on from outside,
+    and following it drops a key held for a pending unlock."""
+    await async_setup_component(hass, "input_boolean", HELPERS)
+    await setup_entry(hass, lock_subentry("Front Door", lock_entity=ADOPTED["lock_entity"]))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True, obeys=False))
+    result = await hass.services.async_call(
+        "homekit_lock_sync", "apple_rules", {}, blocking=True, return_response=True
+    )
+    rules = {rule["name"]: rule for rule in result["rules"]}
+    assert "zz HKLS Front Door lock command" not in rules
+    assert len(rules["zz HKLS Front Door unlock command"]["conditions"]) == 2
+
+    await _lock(hass, "lock")
+    assert hass.states.get(ADOPTED["lock_entity"]).state == "on"
+    assert hass.states.get(KEY).state == "off"
+    await advance(hass, freezer, 20)
+
+    await _lock(hass, "unlock")
+    assert hass.states.get(KEY).attributes["brightness"] == KEY_UNLOCK
+    await _switch(hass, ADOPTED["lock_entity"], True)
+    assert hass.states.get(LOCK).state == "locking"
+    assert hass.states.get(KEY).state == "off"
+    await advance(hass, freezer, 1)
+    assert hass.states.get(UNLOCK_CMD).state == "off"
     apple.stop()
 
 
@@ -477,7 +735,7 @@ async def test_jam_ends_command_at_once(
     with caplog.at_level(logging.WARNING):
         await _lock(hass, "lock")
         assert hass.states.get(LOCK).state == "locking"
-        await advance(hass, freezer, 1)
+        await advance(hass, freezer, 2)
     assert hass.states.get(LOCK).state == "jammed"
     assert hass.states.get(JAMMED_SW).state == "on"
     assert hass.states.get(LOCK_CMD).state == "off"
@@ -491,7 +749,7 @@ async def test_jam_ends_command_at_once(
     assert _states(apple, LOCK) == ["locking", "jammed"]
 
     await _lock(hass, "unlock")
-    await advance(hass, freezer, 1)
+    await advance(hass, freezer, 2)
     assert hass.states.get(LOCK).state == "unlocked"
     assert hass.states.get(JAMMED_SW).state == "off"
     assert hass.states.get(UNLOCK_CMD).state == "off"

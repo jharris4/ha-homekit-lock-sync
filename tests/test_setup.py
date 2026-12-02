@@ -52,6 +52,9 @@ async def test_entities_for_two_locks(hass: HomeAssistant) -> None:
             hass.states.get(f"switch.hkls_{key}_battery_request").name
             == f"{name} Lock battery request"
         )
+        assert (
+            hass.states.get(f"light.hkls_{key}_command_key").name == f"{name} Lock command key"
+        )
 
     assert hass.states.get("light.hkls_state_answer").name == "HKLS state answer"
     assert hass.states.get("light.hkls_battery_answer").name == "HKLS battery answer"
@@ -63,6 +66,7 @@ async def test_entities_for_two_locks(hass: HomeAssistant) -> None:
     assert hass.states.get("switch.hkls_front_door_lock").state == "off"
     assert hass.states.get("switch.hkls_front_door_state_request").state == "off"
     assert hass.states.get("light.hkls_state_answer").state == "off"
+    assert hass.states.get("light.hkls_front_door_command_key").state == "off"
 
 
 async def test_apple_facing_entities_are_created_hidden(
@@ -149,6 +153,9 @@ async def test_devices(
     assert lock_entity.device_id == lock_device.id
     assert lock_entity.config_subentry_id == subentry_id
     assert entity_registry.async_get("light.hkls_state_answer").device_id is None
+    key_light = entity_registry.async_get("light.hkls_front_door_command_key")
+    assert key_light.device_id == lock_device.id
+    assert key_light.config_subentry_id == subentry_id
     assert hass.states.get("binary_sensor.homekit_lock_sync_link").name == "HomeKit Lock Sync link"
 
 
@@ -187,6 +194,8 @@ async def test_adopted_helpers_make_no_switches(hass: HomeAssistant) -> None:
         assert hass.states.get(f"switch.hkls_front_door_{suffix}") is None
     for suffix in ("state_request", "battery_request"):
         assert hass.states.get(f"switch.hkls_front_door_{suffix}") is not None
+    # No command switch of its own, so no rule from the Mac script and no key.
+    assert hass.states.get("light.hkls_front_door_command_key") is None
     assert hass.states.get("lock.front_door_lock").state == "unlocked"
 
 
@@ -351,6 +360,21 @@ async def test_apple_rules_action(hass: HomeAssistant) -> None:
         "serial_number": "switch.hkls_side_gate_lock",
     }
     assert scenes["zz HKLS Garden Gate unlock"]["actions"][0]["value"] == "0"
+    # Each command rule runs only while the lock's own key is on at the command's
+    # brightness: 37 for lock, 73 for unlock.
+    key = {
+        "name": "Side Gate Lock command key",
+        "category": "lightbulb",
+        "serial_number": "light.hkls_side_gate_command_key",
+    }
+    for command, value in (("lock", "37"), ("unlock", "73")):
+        assert rules[f"zz HKLS Garden Gate {command} command"]["conditions"] == [
+            {"accessory": key, "characteristic": "power", "operator": "==", "value": "true"},
+            {"accessory": key, "characteristic": "brightness", "operator": "==", "value": value},
+        ]
+    # The lock with adopted helpers has no command rule, and nothing names a key for it.
+    assert not any(name.startswith("zz HKLS Front Door") and "command" in name for name in rules)
+    assert "front_door_command_key" not in str(result)
     assert len(scenes) == 14 + 6
     # Every rule's scene is in the list, and every name has the prefix.
     assert all(rule["scene"] in scenes for rule in rules.values())
@@ -376,6 +400,11 @@ async def test_apple_rules_only_adopted_locks(hass: HomeAssistant) -> None:
     # The two command scenes of the switches that were not adopted.
     assert len(scenes) == 12 + 2
     rules = {rule["name"]: rule for rule in result["rules"]}
+    # Those two rules check the lock's key, which it has for its own command switches.
+    assert hass.states.get("light.hkls_front_door_command_key") is not None
+    for command in ("lock", "unlock"):
+        conditions = rules[f"zz HKLS Front Door {command} command"]["conditions"]
+        assert [c["characteristic"] for c in conditions] == ["power", "brightness"]
     assert "zz HKLS Front Door jammed" not in rules
     assert rules["zz HKLS Front Door unlocked"]["conditions"][0]["operator"] == "!="
     assert not any(" reports " in name for name in rules)
@@ -441,6 +470,7 @@ async def _expose_new_on_everywhere(hass: HomeAssistant) -> None:
 def _apple_facing(key: str) -> list[str]:
     return [
         *(f"switch.hkls_{key}_{suffix}" for suffix in OWN_SWITCHES),
+        f"light.hkls_{key}_command_key",
         "light.hkls_state_answer",
         "light.hkls_battery_answer",
     ]

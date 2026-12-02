@@ -13,6 +13,7 @@ from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from .command_key import CommandKey
 from .const import (
     BATTERY_STALE_INTERVALS,
     CONF_APPLE_NAME,
@@ -23,6 +24,7 @@ from .const import (
     CONF_STATUS_ENTITY,
     CONF_UNLOCK_ENTITY,
     ENTITY_PREFIX,
+    KEY_LEAD,
     MISSES_UNAVAILABLE,
     SETTLE_TIME,
     AppleState,
@@ -71,6 +73,15 @@ class SyncedLock:
         self.unlock_command = self._point(
             data.get(CONF_UNLOCK_ENTITY), "unlock", "action unlock"
         )
+        # The key the Apple rules on this lock's own command switches check. An adopted
+        # command helper has no rule from the Mac script, so no key.
+        self.command_key: CommandKey | None = None
+        if not (self.lock_command.adopted and self.unlock_command.adopted):
+            self.command_key = CommandKey(
+                name=f"{self.name} Lock command key",
+                object_id=f"{ENTITY_PREFIX}{self.key}_command_key",
+                unique_id=f"{self.subentry_id}-command_key",
+            )
         self.state_request = self._own("state_request", "state request")
         self.battery_request = self._own("battery_request", "battery request")
         # The reachability check, for a lock with a device id while the check is on.
@@ -81,6 +92,13 @@ class SyncedLock:
 
         self.pending: Command | None = None
         self._command_timer: CALLBACK_TYPE | None = None
+        # Runs from the key being set until the command switch turns on.
+        self._lead_timer: CALLBACK_TYPE | None = None
+        self._lead_job = HassJob(
+            self._on_key_lead, f"homekit_lock_sync {self.key} key lead", cancel_on_shutdown=True
+        )
+        # Set while the integration turns one of its own command switches on.
+        self._turning_on = False
         self.state_misses = 0
         self.answered_since_start = False
         self.battery: int | None = None
@@ -173,11 +191,16 @@ class SyncedLock:
             point = self._command_point(command)
             if point.adopted and point.is_on:
                 self.hub.create_task(point.async_set(False))
+        # After a reload HomeKit Bridge may still hold the key of a command that was
+        # pending; at a restart this changes nothing on the Apple side.
+        if self.command_key is not None:
+            self.command_key.clear()
 
     @callback
     def async_stop(self) -> None:
         """Stop timers and listeners."""
         self._cancel_command_timer()
+        self._cancel_lead_timer()
         self._cancel_settle_timer()
         while self._unsubs:
             self._unsubs.pop()()
@@ -311,6 +334,11 @@ class SyncedLock:
 
     # --- Commands -----------------------------------------------------------------------
 
+    def _keyed(self, command: Command) -> bool:
+        """True when the command goes through one of the lock's own switches, whose Apple
+        rule checks the key."""
+        return not self._command_point(command).adopted
+
     async def async_command(self, command: Command) -> None:
         """Ask the Apple side to lock or unlock."""
         point = self._command_point(command)
@@ -320,12 +348,36 @@ class SyncedLock:
         # Make sure the switch turns on, which is what the Apple automation fires on.
         if point.is_on:
             await point.async_set(False)
-        await point.async_set(True)
+        if not self._keyed(command):
+            self._release_key()
+            await point.async_set(True)
+            return
+        # Set the key first; the switch turns on once the key has had time to reach
+        # Apple.
+        assert self.command_key is not None
+        self.command_key.hold(command)
+        self._lead_timer = async_call_later(self.hub.hass, KEY_LEAD, self._lead_job)
+
+    @callback
+    def _on_key_lead(self, _now: datetime) -> None:
+        self._lead_timer = None
+        command = self.pending
+        if command is None or not self._keyed(command):
+            return
+        point = self._command_point(command)
+        assert isinstance(point, OwnPoint)
+        self._turning_on = True
+        try:
+            point.set(True)
+        finally:
+            self._turning_on = False
 
     @callback
     def _begin(self, command: Command) -> None:
+        """Start following command, in place of any other."""
         self.pending = command
         self._cancel_command_timer()
+        self._cancel_lead_timer()
         self._command_timer = async_call_later(
             self.hub.hass, self.hub.command_timeout, self._command_timeout_job
         )
@@ -333,11 +385,31 @@ class SyncedLock:
 
     @callback
     def _on_command_point(self, command: Command) -> None:
-        """A command switch turned on by something else (the old template lock, a
-        script) is followed like one of our own commands, so it is reset too."""
-        if self._command_point(command).is_on and self.pending is not command:
+        """A command switch turned on.
+
+        One of the lock's own, turned on by anything but the lock itself: turned off
+        again, and no command starts. Its Apple rule checks the key, which only the lock
+        sets, so the door does not move.
+
+        An adopted helper turned on by something else (the Home app automations it came
+        with, a script) is followed like one of our own commands, so it is reset too.
+        """
+        point = self._command_point(command)
+        if not point.is_on:
+            return
+        if isinstance(point, OwnPoint):
+            if not self._turning_on:
+                _LOGGER.warning(
+                    "%s: %s switch turned on from outside; turned off again, no command sent",
+                    self.name,
+                    command,
+                )
+                point.set(False)
+            return
+        if self.pending is not command:
             if self.pending is not None:
                 self.hub.create_task(self._command_point(self.pending).async_set(False))
+            self._release_key()
             self._begin(command)
 
     def _reached(self, command: Command) -> bool:
@@ -349,6 +421,8 @@ class SyncedLock:
         """End a pending command before its timeout."""
         self.pending = None
         self._cancel_command_timer()
+        self._cancel_lead_timer()
+        self._release_key()
         self.hub.create_task(self._command_point(command).async_set(False))
 
     @callback
@@ -358,6 +432,8 @@ class SyncedLock:
         if command is None:
             return
         self.pending = None
+        self._cancel_lead_timer()
+        self._release_key()
         self.hub.create_task(self._command_point(command).async_set(False))
         if self._reached(command):
             # Already in the asked-for state, so the lock did not move and the status
@@ -378,6 +454,25 @@ class SyncedLock:
         if self._command_timer is not None:
             self._command_timer()
             self._command_timer = None
+
+    @callback
+    def _cancel_lead_timer(self) -> None:
+        if self._lead_timer is not None:
+            self._lead_timer()
+            self._lead_timer = None
+
+    @callback
+    def _release_key(self) -> None:
+        """Put the key at rest, if a command holds it."""
+        if self.command_key is not None and self.command_key.held is not None:
+            self.command_key.clear()
+
+    @callback
+    def async_release_key(self) -> None:
+        """The entry is unloading: stop a command that has not reached its switch, and
+        leave no key set on the Apple side."""
+        self._cancel_lead_timer()
+        self._release_key()
 
     # --- Answers ------------------------------------------------------------------------
 
