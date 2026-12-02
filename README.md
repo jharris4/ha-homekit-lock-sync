@@ -47,6 +47,7 @@ The integration tests run a real Home Assistant core in-process and fail on any 
 python3.14 -m venv .venv
 .venv/bin/pip install -r tests/requirements_test.txt
 .venv/bin/python -m pytest tests
+.venv/bin/ruff check custom_components tests apple
 ```
 
 ## Setting up
