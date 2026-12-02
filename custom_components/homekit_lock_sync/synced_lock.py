@@ -23,6 +23,7 @@ from .const import (
     CONF_NAME,
     CONF_STATUS_ENTITY,
     CONF_UNLOCK_ENTITY,
+    CONFIRM_ASKS,
     ENTITY_PREFIX,
     KEY_LEAD,
     MISSES_UNAVAILABLE,
@@ -119,6 +120,11 @@ class SyncedLock:
         )
         # Set while the integration writes the switches itself, which needs no settling.
         self._writing = False
+        # A state answer that differed from what the lock shows and waits for a second
+        # one that says the same.
+        self._doubt: AppleState | None = None
+        # How often in a row the lock has been asked again at once for that second one.
+        self._asked_again = 0
 
     # --- Points -------------------------------------------------------------------------
 
@@ -278,6 +284,10 @@ class SyncedLock:
     def _take(self, report: Report) -> None:
         """Act on a new report and show it."""
         old, self._settled = self._settled, report
+        # What the lock shows is settled anew, so a state answer waiting for its second
+        # one starts over.
+        self._doubt = None
+        self._asked_again = 0
         newly_jammed = report.jammed and not (old is not None and old.jammed)
         newly_unknown = report.unknown and not (old is not None and old.unknown)
         if self.pending is not None and newly_jammed:
@@ -476,10 +486,60 @@ class SyncedLock:
 
     # --- Answers ------------------------------------------------------------------------
 
+    def _report_for(self, state: AppleState) -> Report:
+        """What the lock shows once it has taken state as an answer. An adopted status
+        helper holds locked or not locked only."""
+        locked = state is AppleState.LOCKED
+        if not self.settles:
+            return Report(locked=locked)
+        return Report(
+            locked=locked,
+            jammed=state is AppleState.JAMMED,
+            unknown=state is AppleState.UNKNOWN,
+        )
+
     @callback
-    def apply_state_answer(self, state: AppleState) -> None:
-        """Take a state answer: it sets the status, and the jammed and unknown switches
-        where the lock has them."""
+    def apply_state_answer(self, state: AppleState) -> bool:
+        """A state answer was credited to this lock. Return True when the lock is to be
+        asked again at once.
+
+        An answer that says what the lock shows is taken. One that differs changes
+        nothing by itself: it is kept, the lock is asked again, and the answer is taken
+        when the next one says the same. An answer can be credited to the wrong lock, or
+        be read before a change and arrive after its report, and either would otherwise
+        show a false state until the next round. Until it is taken, a differing answer
+        also does not end a run of missed requests.
+
+        An answer that arrives while a report is settling is not judged at all: the lock
+        is asked again, and by then the report shows.
+        """
+        settling = self._settle_timer is not None
+        if settling or (self._report_for(state) != self.report and state is not self._doubt):
+            if not settling:
+                self._doubt = state
+            if self._asked_again >= CONFIRM_ASKS:
+                self._asked_again = 0
+                _LOGGER.warning(
+                    "%s: state answers still differ after asking %s times in a row;"
+                    " left until the next round",
+                    self.name,
+                    CONFIRM_ASKS + 1,
+                )
+                return False
+            self._asked_again += 1
+            if settling:
+                _LOGGER.info(
+                    "%s: state answer %s while a report settles; asking again", self.name, state
+                )
+            else:
+                _LOGGER.info(
+                    "%s: state answer %s differs from what the lock shows; asking again",
+                    self.name,
+                    state,
+                )
+            return True
+        self._doubt = None
+        self._asked_again = 0
         if self.state_misses >= MISSES_UNAVAILABLE:
             _LOGGER.info("%s: answering again", self.name)
         self.state_misses = 0
@@ -504,6 +564,7 @@ class SyncedLock:
         if first:
             self.hub.async_request(self, RequestKind.BATTERY)
         self.notify()
+        return False
 
     @callback
     def apply_battery_answer(self, band: int) -> None:
@@ -513,11 +574,16 @@ class SyncedLock:
         self.notify()
 
     @callback
-    def record_miss(self, kind: RequestKind) -> None:
-        """Count an unanswered request. Only state requests count towards availability."""
+    def record_miss(self, kind: RequestKind) -> bool:
+        """Count an unanswered request. Only state requests count towards availability.
+
+        Return True when the lock is to be asked again after the quiet wait, not at the
+        next round: a state answer waits for its second one, so what the lock shows is
+        in doubt, and one more miss makes the lock unavailable.
+        """
         if kind is not RequestKind.STATE:
             _LOGGER.info("%s: battery request not answered", self.name)
-            return
+            return False
         self.state_misses += 1
         if self.state_misses == MISSES_UNAVAILABLE:
             _LOGGER.warning(
@@ -528,3 +594,4 @@ class SyncedLock:
         else:
             _LOGGER.info("%s: state request not answered", self.name)
         self.notify()
+        return self._doubt is not None and self.state_misses < MISSES_UNAVAILABLE

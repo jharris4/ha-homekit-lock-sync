@@ -1,4 +1,4 @@
-"""Battery bands: snapping, ranges, the interval and staleness."""
+"""Battery bands: the answer values, ranges, the interval and staleness."""
 
 from __future__ import annotations
 
@@ -45,17 +45,29 @@ async def test_bands(
     assert battery.attributes["answered_at"] is not None
 
 
-@pytest.mark.parametrize(("pct", "state"), [(59, "60"), (61, "60"), (96, "100"), (4, "10")])
-async def test_answer_snaps_to_nearest_ten(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, fake_apple, pct: int, state: str
+@pytest.mark.parametrize("pct", [59, 61, 96, 4])
+async def test_brightness_that_is_no_band_is_ignored(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, fake_apple, pct: int
 ) -> None:
-    """Whatever brightness arrives snaps to the nearest band value."""
+    """A brightness that is not one of the ten band values is not a battery answer: the
+    request keeps waiting, and the band that follows is taken."""
     await setup_entry(hass, lock_subentry("Front Door"))
-    apple = fake_apple(FakeLock("front_door"))
-    await advance(hass, freezer, 91)  # state answered at 100
-    apple.answer_value_override = pct
-    await advance(hass, freezer, 4)
-    assert hass.states.get(BATTERY).state == state
+    apple = fake_apple(FakeLock("front_door", battery=57))
+    await advance(hass, freezer, 93)  # state answered twice, at 100
+    apple.locks["front_door"].delay = 5
+    await advance(hass, freezer, 2)  # battery asked
+    assert hass.states.get(BATTERY_REQ).state == "on"
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.hkls_battery_answer", "brightness_pct": pct},
+        blocking=True,
+    )
+    assert hass.states.get(BATTERY_REQ).state == "on"
+    assert hass.states.get(BATTERY).state == "unknown"
+    await advance(hass, freezer, 5)
+    assert hass.states.get(BATTERY_REQ).state == "off"
+    assert hass.states.get(BATTERY).state == "60"
 
 
 async def test_battery_interval(

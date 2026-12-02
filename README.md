@@ -179,7 +179,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 - A guest should not be among them: by Apple's documentation a guest gets only the doors, locks and security accessories chosen for them, not switches. This has not been tested either.
 - For a lock with existing command helpers, which have no key: whatever turns the unlock helper on, as your own automations for it allow. Assume Siri turns a switch on from any device with no check.
 
-**False states.** The other Apple-facing entities move no door, but whoever can write them can make Home Assistant show a state that is not true. A status switch turned on shows an unlocked door as locked until the lock next reports or is next asked (every 15 minutes by default).
+**False states.** The other Apple-facing entities move no door, but whoever can write them can make Home Assistant show a state that is not true. A status switch turned on shows an unlocked door as locked until the lock next reports or is next asked (every 15 minutes by default). The request switches and the answer dimmers are harder to misuse: a request switch turned on by anything but the integration is turned off again with a warning, a brightness that is no answer value is ignored, and a state answer that differs from what a lock shows counts only once a second answer says the same. Two wrong answers in a row, each written while that lock is being asked, would still be taken.
 
 **What you can do.** The key stops a command switch turned on by accident or by voice. The rest makes other accidents less likely.
 
@@ -192,7 +192,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 ## Limitations
 
 - **Battery is banded.** Apple Home rules can only write fixed values, so the battery sensor reports the top of a ten-point band (a fresh battery reads 100), with the range in its `range` attribute.
-- **State is polled, not only pushed.** Changes reach Home Assistant at once through Apple Home rules; on top of that, each lock's state is requested every 15 minutes (an option), starting 90 s after Home Assistant starts, to correct anything missed. Battery is requested every 6 hours (an option).
+- **State is polled, not only pushed.** Changes reach Home Assistant at once through Apple Home rules; on top of that, each lock's state is requested every 15 minutes (an option), starting 90 s after Home Assistant starts, to correct anything missed. Battery is requested every 6 hours (an option). A request changes what a lock shows only once two answers in a row say the same, so such a correction takes a second request, a few seconds later.
 - **Without the reachability check, a dead lock looks alive.** The home hubs answer a state request from the state they hold, even for a lock with its batteries out. Only the ping over Thread notices a lock that has gone silent.
 - **The reachability check needs one reply before it watches a lock, and a single lock cannot be told from the route.** A lock that has never answered a ping is never made unavailable by the check; a repair says so. A single lock that has answered and then stops goes unavailable whether the lock went silent or Home Assistant's route into Thread did (see [Reachability over Thread](#reachability-over-thread)).
 - **A command starts 0.75 s late.** Home Assistant sets the lock's key first and turns the command switch on 0.75 s later, so that Apple Home has the key before the switch.

@@ -62,6 +62,10 @@ SETTLE_TIME: Final = timedelta(seconds=1)
 
 # A lock goes unavailable after this many state requests in a row went unanswered.
 MISSES_UNAVAILABLE: Final = 2
+# A state answer that differs from what the lock shows changes nothing until a second
+# answer says the same. The lock is asked again at once at most this many times in a
+# row; after that it waits for the next round.
+CONFIRM_ASKS: Final = 3
 # A lock is unreachable after this many reachability checks in a row got no reply.
 FAILS_UNREACHABLE: Final = 2
 # A battery sensor goes unavailable after this many battery intervals without an answer.

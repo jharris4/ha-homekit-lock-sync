@@ -2,9 +2,17 @@
 
 One request is in flight at a time, because every lock answers on the same two dimmers.
 For a request the hub resets the answer dimmer, turns the lock's request switch on and
-waits for Apple to write a brightness to the dimmer. The first write is the answer and
-belongs to the lock that was asked. Any answer also proves an Apple TV is running
-rules, which is the heartbeat.
+waits for Apple to write a brightness to the dimmer. The first answer value written is
+the answer and is credited to the lock that was asked. Any answer also proves an Apple
+TV is running rules, which is the heartbeat.
+
+Nothing in an answer says which lock it is for, so an answer can be credited to the
+wrong lock: one that comes very late, a second one from a leftover rule set, one that
+follows a request switch turned on from outside, or a value something else wrote. Three
+things keep that from showing a false state. A brightness that is no answer value is
+ignored. A request switch turned on by anything but the poller is turned off again. And
+a lock takes a state answer that differs from what it shows only once a second answer
+says the same (synced_lock.py).
 """
 
 from __future__ import annotations
@@ -64,16 +72,18 @@ def brightness_to_pct(brightness: int) -> float:
     return brightness * 100 / 255
 
 
-def snap_state(pct: float) -> AppleState:
-    """Snap a state answer to the lock state with the nearest answer value. Brightness is
-    converted between percent and 0-255 on the way, so 25 % arrives as 25.1 %."""
-    return min(STATE_ANSWERS, key=lambda state: abs(STATE_ANSWERS[state] - pct))
+def state_answer(pct: float) -> AppleState | None:
+    """The lock state a state answer stands for; None for a brightness that is no answer
+    value. Apple writes whole percents. Brightness is converted to 0-255 and back on the
+    way, so 25 % arrives as 25.1 %, which rounds to 25 again."""
+    value = round(pct)
+    return next((state for state, answer in STATE_ANSWERS.items() if answer == value), None)
 
 
-def snap_band(pct: float) -> int:
-    """Snap a battery answer to the nearest band value. Brightness is converted between
-    percent and 0-255 on the way, so an answer may not arrive exactly."""
-    return min(BATTERY_BANDS, key=lambda band: abs(band - pct))
+def battery_answer(pct: float) -> int | None:
+    """The band a battery answer stands for; None for a brightness that is no band."""
+    value = round(pct)
+    return value if value in BATTERY_BANDS else None
 
 
 def band_range(band: int) -> str:
@@ -180,6 +190,8 @@ class Hub:
         self._current: tuple[str, RequestKind] | None = None
         self._phase = Phase.IDLE
         self._phase_timer: CALLBACK_TYPE | None = None
+        # Set while the poller turns a request switch on.
+        self._asking = False
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
         self._next_job = HassJob(
@@ -205,6 +217,12 @@ class Hub:
             lock.async_start(self.hass)
             # Show what the switches restored before the lock was listening.
             lock.notify()
+            for kind in RequestKind:
+                self._unsubs.append(
+                    lock.request_point(kind).async_add_listener(
+                        lambda lock=lock, kind=kind: self._on_request_point(lock, kind)
+                    )
+                )
         self._unsubs.append(async_at_started(self.hass, self._on_started))
         self._unsubs.append(
             async_track_time_interval(
@@ -355,31 +373,65 @@ class Hub:
         )
         point = lock.request_point(kind)
         point.set(False)  # so turning it on is always a change
-        point.set(True)
+        self._asking = True
+        try:
+            point.set(True)
+        finally:
+            self._asking = False
+
+    @callback
+    def _on_request_point(self, lock: SyncedLock, kind: RequestKind) -> None:
+        """A request switch changed. One turned on by anything but the poller is turned
+        off again, with a warning, and nothing is asked.
+
+        A request rule on the Apple side has no condition on who asked. If the home hub
+        saw the switch on, it answers all the same, and that answer is credited to
+        whichever lock is being asked just then. What keeps it from showing a false
+        state is that a lock takes a differing state answer only when a second one
+        agrees.
+        """
+        point = lock.request_point(kind)
+        if not point.is_on or self._asking:
+            return
+        _LOGGER.warning(
+            "%s: %s request switch turned on from outside; turned off again, nothing asked",
+            lock.name,
+            kind,
+        )
+        point.set(False)
 
     @callback
     def async_answer(self, kind: RequestKind, brightness: int) -> None:
         """A brightness was written to the answer dimmer for kind."""
         self.channels[kind].receive(brightness)
         pct = brightness_to_pct(brightness)
-        if (
-            self._phase is not Phase.WAITING
-            or self._current is None
-            or self._current[1] is not kind
-        ):
-            _LOGGER.debug("Ignoring %s answer %.0f %%: nothing asked", kind, pct)
+        current = self._current
+        if self._phase is not Phase.WAITING or current is None or current[1] is not kind:
+            _LOGGER.warning("Ignoring %s answer %.0f %%: nothing asked", kind, pct)
             return
-        lock = self.locks[self._current[0]]
+        lock = self.locks[current[0]]
+        state = state_answer(pct) if kind is RequestKind.STATE else None
+        band = battery_answer(pct) if kind is RequestKind.BATTERY else None
+        if state is None and band is None:
+            # Not from an answer rule; keep waiting for the answer.
+            _LOGGER.warning(
+                "Ignoring %s answer %.0f %% while asking %s: not an answer value",
+                kind,
+                pct,
+                lock.name,
+            )
+            return
         self._cancel_phase_timer()
         lock.request_point(kind).set(False)
         _LOGGER.debug("%s: %s answer %.0f %%", lock.name, kind, pct)
         self.last_sync = dt_util.utcnow()
         self._set_link(True)
         self._notify()
-        if kind is RequestKind.STATE:
-            lock.apply_state_answer(snap_state(pct))
-        else:
-            lock.apply_battery_answer(snap_band(pct))
+        if state is not None:
+            if lock.apply_state_answer(state):
+                self._ask_again(current)
+        elif band is not None:
+            lock.apply_battery_answer(band)
         self._phase = Phase.GAP
         self._phase_timer = async_call_later(self.hass, GAP_AFTER_ANSWER, self._next_job)
 
@@ -390,13 +442,21 @@ class Hub:
         subentry_id, kind = self._current
         lock = self.locks[subentry_id]
         lock.request_point(kind).set(False)
-        lock.record_miss(kind)
+        if lock.record_miss(kind):
+            self._ask_again(self._current)
         if kind is RequestKind.STATE and all(
             other.state_misses >= MISSES_UNAVAILABLE for other in self.locks.values()
         ):
             self._set_link(False)
         self._phase = Phase.QUIET
         self._phase_timer = async_call_later(self.hass, QUIET_AFTER_MISS, self._next_job)
+
+    @callback
+    def _ask_again(self, item: tuple[str, RequestKind]) -> None:
+        """Make the request that just ended the next one: after the pause that follows
+        an answer, or the quiet wait that follows a miss."""
+        if item not in self._queue:
+            self._queue.insert(0, item)
 
     @callback
     def _cancel_phase_timer(self) -> None:

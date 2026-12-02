@@ -55,10 +55,10 @@ A lock can adopt existing `input_boolean` or `switch` entities for its status, l
 
 1. Reset the answer dimmer: set it to brightness 3 of 255 (1 %), then off. HomeKit Bridge keeps a light's last brightness while it is off, so turning it off alone would leave the previous answer in Apple's copy; at 1 %, which no answer uses, every answer is a change.
 2. Start the answer timeout (30 s by default), then turn the lock's request switch on.
-3. The first brightness written to the answer dimmer is the answer, for the lock that was asked.
+3. The first answer value written to the answer dimmer is the answer, credited to the lock that was asked. A brightness that is no answer value is ignored with a warning, and the request keeps waiting.
 4. Turn the request switch off, wait 2 s, take the next request.
 
-With no answer before the timeout, the lock gets a miss, and the poller waits a further 30 s so a late answer is not credited to the next lock.
+With no answer before the timeout, the lock gets a miss, and the poller waits a further 30 s so a late answer is not credited to the next lock. A brightness written while nothing is asked is ignored with a warning.
 
 State requests go to every lock 90 s after Home Assistant starts (the home hubs need time to reconnect to the bridge), then every state interval (15 min by default), and for one lock after a command to it times out. Battery requests follow each lock's first state answer, then every battery interval (6 h by default).
 
@@ -71,7 +71,25 @@ State answers, as dimmer brightness:
 | unlocked | 50 | off, off, off |
 | jammed | 25 | off, on, off |
 
-Battery answers are the band's top: 10, 20, … 100, where 100 means above 90 and 10 means 10 or below. Brightness is converted between percent and 0–255 on the way, so every answer is snapped to the nearest expected value.
+Battery answers are the band's top: 10, 20, … 100, where 100 means above 90 and 10 means 10 or below. Brightness is converted between percent and 0–255 on the way (25 % arrives as 64 of 255), and the percent it converts back to must be exactly an answer value.
+
+### Crediting an answer
+
+Nothing in an answer says which lock it is for; it is credited to the lock being asked when it arrives. That can be the wrong lock: an answer that comes after its timeout and the quiet wait, a second answer from a leftover rule set (after a rename, until the script has run with `--delete`), the answer to a request switch that something else turned on, or an answer value written by something else (100 % is "locked" and also the top of the dimmer's slider). An answer can also be right for its lock and stale: read before the door was moved, arriving after the report of the move.
+
+So a state answer changes what a lock shows only when a second one agrees (`synced_lock.py`):
+
+- An answer that says what the lock shows is taken.
+- An answer that differs is kept and changes nothing. The lock is asked again after the 2 s pause, ahead of the queue, and the answer is taken when the next one says the same. A state the reports missed is therefore corrected by the second request, a few seconds into the round.
+- An answer that arrives while a report is settling is not judged; the lock is asked again.
+- A report in between settles what the lock shows, and the kept answer is dropped.
+- The lock is asked again at once at most three times in a row. After that a warning is logged and it waits for the next round.
+- If the second request is missed, the lock is asked again after the 30 s quiet wait, not at the next round. A second miss makes it unavailable, so a state that one answer has contradicted is shown for about 90 s at most. The kept answer stays: when the lock answers again and says the same, that is taken at once.
+- A differing answer counts for the link and the last sync time, but does not end a run of misses until it is taken, so a lock that was unavailable does not come back showing its old state.
+
+A request switch turned on by anything but the poller is turned off again, with a warning, and nothing is asked. Unlike a command rule, a request rule has no key: if the home hub saw the switch on, it answers all the same. That answer is dropped when nothing is asked and otherwise credited to the lock being asked, where the rule above applies.
+
+A battery answer is taken as it comes; a miscredited one shows a wrong band until the next battery request.
 
 ## Availability
 

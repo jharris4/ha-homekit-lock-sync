@@ -459,9 +459,11 @@ async def test_adopted_helpers(hass: HomeAssistant, freezer: FrozenDateTimeFacto
     assert hass.states.get(ADOPTED["lock_entity"]).state == "off"
     assert _states(apple, ADOPTED["lock_entity"]) == ["on", "off"]
 
-    # The Apple side says unlocked; the answer writes the helper.
+    # The Apple side says unlocked; the second answer that says so writes the helper.
     apple.locks["front_door"].locked = False
     await advance(hass, freezer, 90)
+    assert hass.states.get(ADOPTED["status_entity"]).state == "on"
+    await advance(hass, freezer, 3)
     assert hass.states.get(ADOPTED["status_entity"]).state == "off"
     assert hass.states.get(LOCK).state == "unlocked"
 
@@ -525,7 +527,7 @@ async def test_adopted_status_has_no_jammed_or_unknown(
     )
     # Its rules never answer 25 or 75; if one came, it would read as not locked.
     apple.answer_value_override = 25
-    await advance(hass, freezer, 91)
+    await advance(hass, freezer, 93)
     assert hass.states.get(ADOPTED["status_entity"]).state == "off"
     assert hass.states.get(LOCK).state == "unlocked"
 

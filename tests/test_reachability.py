@@ -640,7 +640,7 @@ async def test_a_lock_that_never_replied_and_cannot_be_checked(
         getattr(fake_ping, fault).add(FRONT_ADDRESS)
     entry = await setup_entry(hass, lock_subentry("Front Door", device_id=FRONT_ID))
     fake_apple(FakeLock("front_door"))
-    await _to(hass, freezer, 90)
+    await _to(hass, freezer, 95)  # two state answers, 2 s apart
     for _ in range(4):
         assert hass.states.get(FRONT_SENSOR).state == STATE_UNAVAILABLE
         assert hass.states.get(FRONT_LOCK).state == "locked"
@@ -844,7 +844,7 @@ async def test_a_lock_that_went_silent_while_home_assistant_was_down_is_caught(
     silent and its record gone: the stored address is pinged, and two failed checks make
     the lock unavailable."""
     entry, _ = await _two_locks(hass, hap_cache, fake_ping, fake_apple)
-    await _to(hass, freezer, 90)
+    await _to(hass, freezer, 95)  # two state answers, 2 s apart
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     fake_ping.alive.discard(FRONT_ADDRESS)
