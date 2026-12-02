@@ -67,7 +67,9 @@ python3.14 -m venv .venv
 >           - light.hkls_*
 >   ```
 >
-> - **Bridge set up in the UI:** its options cannot take globs. In the bridge's options, pick each `switch.hkls_…` and `light.hkls_…` entity by hand, and do it again whenever you add a lock.
+> - **Bridge set up in the UI:** its options cannot take globs. In the bridge's options, with the mode set to include, pick each `switch.hkls_…` and `light.hkls_…` entity by hand, and do it again whenever you add a lock.
+>
+> The Apple-facing entities are hidden in Home Assistant, and HomeKit Bridge shares a hidden entity only when its filter names it, by entity id or by glob. A bridge that shares whole domains (`include_domains` in YAML; in the UI, exclude mode, or include mode with no switch or light picked) does not share them.
 >
 > Put them on the same bridge as the lock's existing helpers, if you adopt any. HomeKit Bridge picks up new entities only when it starts, so restart Home Assistant (or reload the bridge) after adding a lock.
 
@@ -98,6 +100,8 @@ python3.14 -m venv .venv
 6. Add each lock with "Add lock": pick it from the list, or choose "Enter manually" (or skip step 5) and type its name in Apple Home. Then check its name in Home Assistant, which makes the entity ids, and optionally pick existing helpers to keep using. The last step, "Reachability check", asks which lock on the Thread network it is (see below); the match is chosen for you when the script sent the lock's device id, or when its model is the only one of its kind, and "No reachability check" is always offered.
 
    The Apple-facing entities (`switch.hkls_…` and `light.hkls_…`) are exposed to no voice assistant: the integration sets that when it creates them. Otherwise, with "Expose new entities" on (Settings → Voice assistants), Home Assistant would expose them, and `switch.hkls_<door>_unlock` would let a voice command unlock the door. Keep them that way; Settings → Voice assistants → Expose shows what is exposed. Home Assistant does not expose a lock by default, as a security device; whether to expose the lock entity itself is up to you.
+
+   The integration also creates them hidden. That keeps them off automatic dashboards and out of actions aimed at an area, a device or a label. A card or an action that names a hidden entity still works.
 
 7. Restart Home Assistant (or reload the bridge) so HomeKit Bridge shares the new entities. Check that they appear in Apple Home. They land in the bridge's default room. Move them all into a room of their own, with nothing else in it (see [Security](#security)); that keeps the scenes in that room too.
 8. On the Mac, run the script. It is a dry run unless given `--apply`, and every run sends the list of locks again:
@@ -132,6 +136,8 @@ Requirements:
 ## Updating
 
 1. Install the update from Settings → Updates when the Marketplace offers one, or copy the new `custom_components/homekit_lock_sync/` over the old one by hand. Then restart Home Assistant (a reload does not load new code; after a Marketplace update, a repair under Settings → System → Repairs offers the restart). If the update adds Apple-facing entities, HomeKit Bridge shares them at that restart; move them to the room of the others in Apple Home.
+
+   **Updating from 0.1.0:** check your bridge first. The update hides the Apple-facing entities of an existing install, once (step 6). A bridge that includes them by glob or by entity id keeps sharing them. A bridge that shares whole domains stops sharing them at the restart: the accessories leave Apple Home and every lock goes unavailable. Add them to that bridge's filter (see the top of [Setting up](#setting-up)) before you update.
 2. On the Mac, run the script's dry run, then `--apply` (step 8). An update can change what the Apple side needs, and the script brings existing scenes and rules up to date in place, keeping their ids, as well as creating what is new. A scene updated in place keeps its "Show in Home View" setting.
 3. Reload the Home Assistant page with a hard refresh (Cmd-Shift-R or Ctrl-Shift-R), or restart the companion app. The browser keeps the integration's form text from before the update, so until then a new form step shows raw field names (such as `apple_lock`) and no title or description.
 
@@ -148,7 +154,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 **Who can unlock a door, in Home Assistant:**
 
 - Any user, administrator or not, through the lock entity or the unlock switch. Home Assistant lets every user control every entity.
-- Any automation, script or dashboard that turns the unlock switch on. A dashboard that lists every entity shows it as a plain toggle.
+- Any automation, script or dashboard that turns the unlock switch on. The switch is hidden, which keeps it off automatic dashboards and out of actions aimed at an area, a device or a label; anything that names the entity still reaches it.
 - Anything that shares the switch outside Home Assistant: a voice assistant it is exposed to (step 6), a second HomeKit Bridge, or another integration that shares every switch.
 
 **Who can unlock a door, in Apple Home:**
@@ -165,7 +171,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 
 - In Apple Home, put every Apple-facing accessory in a room of its own, with nothing else in it and a name nobody says, so a command for a real room does not reach them. Do not add them to scenes or automations of your own.
 - Hide the `zz HKLS` scenes (step 9).
-- In Home Assistant, keep the Apple-facing entities exposed to no voice assistant (step 6), off your dashboards, and on no bridge or integration other than the one HomeKit Bridge that serves the home with the rules.
+- In Home Assistant, keep the Apple-facing entities hidden, exposed to no voice assistant (step 6), off your dashboards, and on no bridge or integration other than the one HomeKit Bridge that serves the home with the rules.
 - In Apple Home, give "Add and Edit Accessories" only to residents you would trust with the door.
 - If a HomePod or an Apple TV stands where people you would not hand a key can speak to it, find out what Siri does with the unlock switch in your home before relying on this integration.
 

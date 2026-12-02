@@ -236,6 +236,7 @@ async def setup_entry(
     """Add and set up a HomeKit Lock Sync entry with the given locks."""
     entry = MockConfigEntry(
         domain=DOMAIN,
+        minor_version=2,
         title="HomeKit Lock Sync",
         data={},
         options={**DEFAULT_OPTIONS, **(options or {})},

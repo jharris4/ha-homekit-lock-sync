@@ -13,7 +13,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
@@ -132,6 +132,25 @@ def apple_rules_for(hub: Hub) -> dict:
         bridged(hub.channels[RequestKind.BATTERY]),
         specs,
     )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> bool:
+    """1.2: hide the Apple-facing entities made before they were created hidden.
+
+    Done once, so one made visible again later stays visible. One the user hid is left
+    as theirs.
+    """
+    if entry.version > 1:
+        return False
+    if entry.minor_version < 2:
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if entity.domain in (Platform.LIGHT, Platform.SWITCH) and entity.hidden_by is None:
+                registry.async_update_entity(
+                    entity.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION
+                )
+        hass.config_entries.async_update_entry(entry, minor_version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> bool:

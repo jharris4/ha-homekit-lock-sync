@@ -32,9 +32,10 @@ async def async_setup_entry(
 
 
 class PointSwitch(SwitchEntity, RestoreEntity):
-    """A switch Apple Home reads or writes. No entity category and not hidden."""
+    """A switch Apple Home reads or writes. No entity category; created hidden."""
 
     _attr_should_poll = False
+    _attr_entity_registry_visible_default = False
     _attr_has_entity_name = False
 
     def __init__(self, lock: SyncedLock, point: OwnPoint, new: bool) -> None:

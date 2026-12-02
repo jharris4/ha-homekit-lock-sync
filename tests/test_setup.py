@@ -65,22 +65,68 @@ async def test_entities_for_two_locks(hass: HomeAssistant) -> None:
     assert hass.states.get("light.hkls_state_answer").state == "off"
 
 
-async def test_apple_facing_entities_are_plain(
+async def test_apple_facing_entities_are_created_hidden(
     hass: HomeAssistant, entity_registry: er.EntityRegistry
 ) -> None:
-    """No entity category and not hidden, so HomeKit Bridge shares them."""
-    await setup_entry(hass, lock_subentry("Front Door"))
-    apple_facing = [
-        *(f"switch.hkls_front_door_{suffix}" for suffix in OWN_SWITCHES),
-        "light.hkls_state_answer",
-        "light.hkls_battery_answer",
-    ]
-    for entity_id in apple_facing:
-        entry = entity_registry.async_get(entity_id)
-        assert entry is not None, entity_id
-        assert entry.entity_category is None
-        assert entry.hidden_by is None
-        assert entry.disabled_by is None
+    """Hidden by the integration, with no entity category and not disabled, also those
+    of a lock added later. The other entities are not hidden."""
+    entry = await setup_entry(hass, lock_subentry("Front Door"))
+    hass.config_entries.async_add_subentry(entry, ConfigSubentry(**lock_subentry("Side Gate")))
+    await hass.async_block_till_done()
+
+    for entity_id in [*_apple_facing("front_door"), *_apple_facing("side_gate")]:
+        entity = entity_registry.async_get(entity_id)
+        assert entity is not None, entity_id
+        assert entity.hidden_by is er.RegistryEntryHider.INTEGRATION, entity_id
+        assert entity.entity_category is None
+        assert entity.disabled_by is None
+    for entity_id in (
+        "lock.front_door_lock",
+        "sensor.front_door_lock_battery",
+        "binary_sensor.homekit_lock_sync_link",
+        "sensor.homekit_lock_sync_last_sync",
+    ):
+        assert entity_registry.async_get(entity_id).hidden_by is None, entity_id
+
+
+async def test_update_hides_the_entities_of_an_existing_install(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    """An entry from before 1.2 has its Apple-facing entities visible. The update hides
+    them once: one the user hid stays theirs, and one made visible afterwards stays
+    visible over a reload."""
+    entry = await setup_entry(hass, lock_subentry("Front Door"))
+    # Make it the install from before: everything visible, the entry at 1.1.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    for entity_id in _apple_facing("front_door"):
+        entity_registry.async_update_entity(entity_id, hidden_by=None)
+    by_user = "switch.hkls_front_door_jammed"
+    entity_registry.async_update_entity(by_user, hidden_by=er.RegistryEntryHider.USER)
+    hass.config_entries.async_update_entry(entry, minor_version=1)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.minor_version == 2
+    for entity_id in _apple_facing("front_door"):
+        assert hass.states.get(entity_id) is not None, entity_id
+        expected = (
+            er.RegistryEntryHider.USER
+            if entity_id == by_user
+            else er.RegistryEntryHider.INTEGRATION
+        )
+        assert entity_registry.async_get(entity_id).hidden_by is expected, entity_id
+    assert entity_registry.async_get("lock.front_door_lock").hidden_by is None
+    assert entity_registry.async_get("sensor.front_door_lock_battery").hidden_by is None
+
+    entity_registry.async_update_entity("switch.hkls_front_door_unlock", hidden_by=None)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entity_registry.async_get("switch.hkls_front_door_unlock").hidden_by is None
+    assert (
+        entity_registry.async_get("switch.hkls_front_door_lock").hidden_by
+        is er.RegistryEntryHider.INTEGRATION
+    )
 
 
 async def test_devices(

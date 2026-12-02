@@ -33,6 +33,7 @@ class AnswerLight(LightEntity):
     brightness 0 from outside are ignored, because only the integration resets it."""
 
     _attr_should_poll = False
+    _attr_entity_registry_visible_default = False
     _attr_has_entity_name = False
     _attr_supported_color_modes = {ColorMode.BRIGHTNESS}  # noqa: RUF012
     _attr_color_mode = ColorMode.BRIGHTNESS

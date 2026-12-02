@@ -42,7 +42,7 @@ Shared by all locks:
 | `binary_sensor.homekit_lock_sync_link` | On while requests are being answered. |
 | `sensor.homekit_lock_sync_last_sync` | Time of the last answered request. |
 
-The Apple-facing entities have plain friendly names ("Front Door Lock status"), because that is the name Apple Home shows. They have no entity category and are not hidden. When first created, each is set not exposed to any voice assistant (Assist, and Alexa and Google through Home Assistant Cloud): switches and lights are otherwise exposed by default when an assistant has "Expose new entities" on, and `switch.hkls_<door>_unlock` would let a voice command unlock the door. This is done once, so a later choice to expose one is kept. Each lock is a config subentry of one config entry, which holds the shared options.
+The Apple-facing entities have plain friendly names ("Front Door Lock status"), because that is the name Apple Home shows. They have no entity category. They are created hidden, and those of an install from 0.1.0 are hidden once, at the update; a later choice to show one is kept. Hidden keeps them off automatic dashboards and out of area, device and label targets. HomeKit Bridge shares a hidden entity only when its filter includes it by entity id or by glob, not by domain alone. When first created, each is set not exposed to any voice assistant (Assist, and Alexa and Google through Home Assistant Cloud): switches and lights are otherwise exposed by default when an assistant has "Expose new entities" on, and `switch.hkls_<door>_unlock` would let a voice command unlock the door. This is done once, so a later choice to expose one is kept. Each lock is a config subentry of one config entry, which holds the shared options.
 
 ### Adopting existing helpers
 

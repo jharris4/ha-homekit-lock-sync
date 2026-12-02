@@ -2,7 +2,9 @@
 
 Entities here set their entity id and a plain friendly name themselves. The Apple-facing
 ones need fixed `hkls_` ids for HomeKit Bridge's include glob, and their friendly name is
-the accessory name Apple Home shows.
+the accessory name Apple Home shows. They are created hidden, which keeps them off
+dashboards and out of area, device and label targets; HomeKit Bridge still shares a
+hidden entity that its filter includes by id or by glob.
 
 The shared entities (answer dimmers, link, last sync) have no device: Home Assistant puts
 a device's name in front of the name of any entity on it whose name does not already
