@@ -297,7 +297,8 @@ class SyncedLock:
 
     @property
     def unreachable(self) -> bool:
-        """True after the reachability check has failed often enough in a row."""
+        """True after the reachability check has failed often enough in a row, for a
+        lock that has answered a ping before."""
         return self.reach is not None and self.reach.reachable is False
 
     @property

@@ -21,6 +21,7 @@ from .apple_locks import AppleLock, async_get_apple_locks
 from .const import DOMAIN, RequestKind
 from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub
 from .points import Point
+from .reachability import async_remove_stored
 from .rules import Bridged, LockSpec, build_apple_rules
 
 PLATFORMS = [
@@ -157,5 +158,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> None:
-    """Forget the list of locks in Apple Home with the entry."""
+    """Forget the list of locks in Apple Home and what the reachability checks found,
+    with the entry."""
     await (await async_get_apple_locks(hass)).async_remove()
+    await async_remove_stored(hass)

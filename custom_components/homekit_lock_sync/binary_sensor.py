@@ -63,8 +63,10 @@ class LinkSensor(BinarySensorEntity):
 class ReachableSensor(BinarySensorEntity):
     """Whether the lock answers pings over Thread.
 
-    Unknown until the first check; on after a reply, and still on after one failed
-    check; off after FAILS_UNREACHABLE in a row. Not restored across restarts.
+    Unknown until the lock has answered a ping once, ever, and after a restart until
+    the first check; on after a reply, and still on after one failed check; off after
+    FAILS_UNREACHABLE in a row, which is kept across restarts. Unavailable while a check
+    says nothing about the lock (no address, no ping sent, the route blamed).
     """
 
     _attr_should_poll = False
@@ -102,6 +104,7 @@ class ReachableSensor(BinarySensorEntity):
             "device_id": reach.device_id,
             "address": reach.address,
             "instance": reach.instance,
+            "ever_replied": reach.replied,
             "last_reply": reach.last_reply.isoformat() if reach.last_reply else None,
             "failed_checks": reach.failed_checks,
         }

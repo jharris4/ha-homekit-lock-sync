@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
-from icmplib import Host, SocketPermissionError
+from icmplib import Host, ICMPSocketError, SocketPermissionError
 import pytest
 from zeroconf import (
     DNSAddress,
@@ -80,6 +80,15 @@ def auto_enable_custom_integrations(request: pytest.FixtureRequest) -> None:
     """Let the core load custom_components/homekit_lock_sync (integration tests only)."""
     if "hass" in request.fixturenames:
         request.getfixturevalue("enable_custom_integrations")
+
+
+@pytest.fixture(autouse=True)
+def storage(request: pytest.FixtureRequest) -> dict[str, Any] | None:
+    """Every integration test runs with Home Assistant's storage in memory: the
+    reachability checks save what they find, and no test may read what another wrote."""
+    if "hass" not in request.fixturenames:
+        return None
+    return request.getfixturevalue("hass_storage")
 
 
 # --- Thread: the zeroconf cache and the ping ------------------------------------------
@@ -153,12 +162,15 @@ def hap_cache(request: pytest.FixtureRequest) -> HapCache | None:
 
 class FakePing:
     """Stands in for icmplib's async_ping. An address in `alive` replies; `drop[address]`
-    pings to it are lost first. `sockets` are the socket kinds (privileged True or False)
-    that can be opened."""
+    pings to it are lost first. A ping to an address in `unsent` cannot be sent, which
+    icmplib reports as no packet sent, and one to an address in `raises` fails with an
+    error. `sockets` are the socket kinds (privileged True or False) that can be opened."""
 
     def __init__(self) -> None:
         self.alive: set[str] = set()
         self.drop: dict[str, int] = {}
+        self.unsent: set[str] = set()
+        self.raises: set[str] = set()
         self.sockets: set[bool] = {True, False}
         self.calls: list[dict[str, Any]] = []
 
@@ -172,6 +184,10 @@ class FakePing:
         self.calls.append(
             {"address": address, "count": count, "timeout": timeout, "privileged": privileged}
         )
+        if address in self.raises:
+            raise ICMPSocketError("Address family not supported by protocol")
+        if address in self.unsent:
+            return Host(address, 0, [])
         if address in self.alive and self.drop.get(address, 0) == 0:
             return Host(address, 1, [800.0])
         if self.drop.get(address, 0) > 0:

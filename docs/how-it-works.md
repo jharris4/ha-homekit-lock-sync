@@ -75,7 +75,7 @@ Battery answers are the band's top: 10, 20, … 100, where 100 means above 90 an
 ## Availability
 
 - **The link** is unknown until the first answer, goes off when every lock has missed two state requests in a row, and comes back with one answer.
-- **A lock** goes unavailable when the link is down, when it has missed two state requests in a row while another lock answered, or when its reachability check finds it unreachable.
+- **A lock** goes unavailable when the link is down, when it has missed two state requests in a row while another lock answered, or when its reachability check finds it unreachable, which it can only do for a lock that has answered a ping before.
 - **A battery sensor** goes unavailable after three battery intervals with no answer.
 
 A missed request rarely means a dead lock: the home hubs answer from the state they hold, even for a lock with its batteries out, and even after Apple Home has marked it unreachable. The misses catch a home hub that has stopped running rules. The ping catches a lock that has gone off the Thread network.
@@ -86,7 +86,23 @@ A missed request rarely means a dead lock: the home hubs answer from the state t
 
 The device id is not visible through Apple's HomeKit API. The Mac script reads it from a copy of Apple's own HomeKit store on the Mac (`~/Library/HomeKit/core.sqlite`, table `ZMKFACCESSORY`), joining on the lock's name and category within the home, and sends it to Home Assistant with the list of locks. "Add lock" then preselects the matching record.
 
-The ping uses icmplib, as Home Assistant's own Ping integration does, but with a longer wait: a lock on Thread wakes to poll its parent every 2.5 s or so, and a reply can take that long. Checks run every 5 minutes, up to 3 pings of 5 s each, stopping at the first reply. Two failed checks in a row make the lock unreachable. If every checked lock (two or more) fails in the same round, the integration blames its own route into Thread: the reachability sensors go unavailable and the locks are left alone.
+The ping uses icmplib, as Home Assistant's own Ping integration does, but with a longer wait: a lock on Thread wakes to poll its parent every 2.5 s or so, and a reply can take that long. Checks run every 5 minutes, up to 3 pings of 5 s each, stopping at the first reply. Two failed checks in a row make the lock unreachable.
+
+A check ends in one of four results, and only two of them say anything about the lock:
+
+| Result | Meaning | Counted |
+|---|---|---|
+| reply | The lock answered. | Yes: the lock is reachable. |
+| no reply | At least one ping was sent and none was answered. | Yes, as a failed check, with the two exceptions below. |
+| not sent | No ping could be sent. icmplib does not raise for that; it reports no packet sent. | No. The sensor is unavailable, with one warning. |
+| no address | No record with the lock's device id, and no address known from before. | No. The sensor is unavailable. |
+
+The rule behind this: a failed check counts against a lock only when there is reason to think the fault is the lock's, and without that the lock keeps the conclusion it had. The two exceptions for "no reply":
+
+- **A lock that has never answered a ping** is not made unreachable. No route from Home Assistant to it has ever been seen to work, and seeing its record over mDNS does not show one. Its sensor stays unknown and `failed_checks` still counts. After two rounds without a reply the integration logs one warning and raises a repair issue (`never_replied`), which it removes at the first reply and when the entry unloads.
+- **The route is blamed** when no lock answers in a round and two or more of the locks that failed were reachable until then. Their failures do not count and every reachability sensor goes unavailable. A lock that has never answered, or that is already unreachable, fails every round anyway and is no witness; without this, one dead lock would keep a second one from ever being caught. A home with one reachable lock therefore has no witness, and its failures count.
+
+What is kept: each lock's instance name, last address, whether it has ever replied and whether it is unreachable, in Home Assistant's storage (`.storage/homekit_lock_sync.reachability`, by subentry id). It is read before the entities are added, so an unreachable lock is unavailable from the first moment after a restart or reload, and a lock whose record has left the network is still pinged at its last address. It is written only when one of those values changes, never in steady running, and it is ignored for a lock whose device id has changed. It is not kept in the subentry's data, because the entry's update listener reloads the entry on any change to it.
 
 ## Commands
 

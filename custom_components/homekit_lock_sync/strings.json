@@ -92,6 +92,12 @@
       }
     }
   },
+  "issues": {
+    "never_replied": {
+      "title": "{name} Lock has never answered a ping",
+      "description": "The reachability check of {name} has not had a single reply from the lock. Until the lock answers once, the check cannot notice it going silent, and the lock stays available whatever the check finds.\n\nThe usual cause is that Home Assistant has no route into the lock's Thread network, or does not see the lock's record there. If the lock works from Home Assistant otherwise, either give Home Assistant that route, or choose \"No reachability check\" in the lock's Reconfigure step.\n\nThis goes away when the lock answers a ping."
+    }
+  },
   "exceptions": {
     "not_loaded": {
       "message": "HomeKit Lock Sync is not set up or not loaded."
