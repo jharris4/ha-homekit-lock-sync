@@ -99,7 +99,7 @@ python3.14 -m venv .venv
    python3 apple/hkls_apply.py --locks-only
    ```
 
-   With each lock the script sends its model and HomeKit device id, read from a copy of Apple's own HomeKit store on the Mac (`~/Library/HomeKit/core.sqlite`; the script never opens the live file and never writes there). They let "Add lock" match the lock to its record on the Thread network for the reachability check. The Mac must be signed in to an Apple account that is a member of the home. macOS may refuse the app the script runs in access to `~/Library/HomeKit`; the script then warns and sends the locks without them. To see what it would send without sending anything (no Home Assistant needed):
+   With each lock the script sends its model and HomeKit device id, read from a copy of Apple's own HomeKit store on the Mac (`~/Library/HomeKit/core.sqlite`; the script copies it, with its `-wal` and `-shm` files, to a temporary folder, opens only the copy as a database and never writes to `~/Library/HomeKit`). They let "Add lock" match the lock to its record on the Thread network for the reachability check. The Mac must be signed in to an Apple account that is a member of the home. macOS may refuse the app the script runs in access to `~/Library/HomeKit`; the script then warns and sends the locks without them. To see what it would send without sending anything (no Home Assistant needed):
 
    ```sh
    python3 apple/hkls_apply.py --show-locks

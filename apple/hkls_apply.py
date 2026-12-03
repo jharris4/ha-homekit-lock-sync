@@ -25,11 +25,11 @@ Every run that reads from Home Assistant first sends it the locks in Apple Home,
 "Add lock" can offer them (`homekit_lock_sync.set_apple_locks`). That writes only Home
 Assistant's storage. --locks-only sends them and stops. With each lock goes its model and
 HomeKit device id, read from a copy of Apple's own HomeKit store on this Mac
-(~/Library/HomeKit/core.sqlite; the live file is never opened), so the integration can
-match the lock to its record on the Thread network for its reachability check. HomeClaw
-cannot give the device id. If the store cannot be read, or a lock cannot be matched in it
-for certain, that lock is sent without them and a warning is printed. --show-locks prints
-what would be sent and sends nothing.
+(~/Library/HomeKit/core.sqlite; the live file is only read, to copy it, and never
+written), so the integration can match the lock to its record on the Thread network for
+its reachability check. HomeClaw cannot give the device id. If the store cannot be read,
+or a lock cannot be matched in it for certain, that lock is sent without them and a
+warning is printed. --show-locks prints what would be sent and sends nothing.
 
 The Home Assistant token is read from the HKLS_HA_TOKEN environment variable or from
 --token-file, never from the command line. Only Python's standard library is used.
@@ -56,7 +56,8 @@ import urllib.request
 DEFAULT_CLI = "/Applications/HomeClaw.app/Contents/MacOS/homeclaw-cli"
 SERVICE_PATH = "/api/services/homekit_lock_sync/apple_rules?return_response"
 SET_LOCKS_PATH = "/api/services/homekit_lock_sync/set_apple_locks"
-# Apple's HomeKit store on a Mac that is a member of the home. Only ever read from a copy.
+# Apple's HomeKit store on a Mac that is a member of the home. Read only to copy it; only
+# the copy is opened as a database.
 DEFAULT_HOMEKIT_STORE = "~/Library/HomeKit/core.sqlite"
 # HomeKit's accessory category of a door lock.
 HOMEKIT_LOCK_CATEGORY = 6
