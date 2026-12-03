@@ -1,6 +1,6 @@
 target-version = "py314"
 line-length = 100
-per-file-target-version = { "apple/**" = "py39" }
+per-file-target-version = { "apple/**" = "py39", "tests/apple_fakes.py" = "py39", "tests/test_apple_script.py" = "py39" }
 
 [lint.isort]
 force-sort-within-sections = true

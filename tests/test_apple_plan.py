@@ -3,23 +3,41 @@
 The wanted list comes from the integration's own builder, so these tests also check that
 the script reads what the integration writes. HomeClaw is replaced by FakeHomeClaw, a
 runner that answers like homeclaw-cli from an in-memory home and records each command.
+
+The tests that need no wanted list are in test_apple_script.py, which also runs on
+Python 3.9; FakeHomeClaw and the other fakes are in apple_fakes.py.
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
 import json
-from pathlib import Path
 import sqlite3
-import subprocess
 from typing import Any
 
 from apple import hkls_apply
 from apple.hkls_apply import HomeClaw, make_plan
 from custom_components.homekit_lock_sync.rules import Bridged, LockSpec, build_apple_rules
-
-CLI = "homeclaw-cli"
+from tests.apple_fakes import (
+    ACCESSORIES,
+    CLI,
+    FRONT_ID,
+    GARAGE_ID,
+    HA_BRIDGE,
+    HOME_ROWS,
+    LOOKALIKE,
+    NO_STORE,
+    OTHER_RULE,
+    OTHER_SCENE,
+    SERIALS,
+    FakeHomeClaw,
+    Store,
+    _ha_args,
+    _main,
+    _with_ha,
+    accessory,
+    store_row,
+)
 
 
 def lock_spec(apple_name: str = "Front Door", adopted: bool = True) -> LockSpec:
@@ -65,63 +83,6 @@ def wanted(*specs: LockSpec) -> dict[str, Any]:
     )
 
 
-HA_BRIDGE = {"id": "BR-HA", "name": "Home Assistant Bridge", "manufacturer": "Home Assistant"}
-OTHER_BRIDGE = {"id": "BR-CASETA", "name": "Caseta Smart Bridge Pro", "manufacturer": "Lutron"}
-
-
-def accessory(
-    id_: str, name: str, category: str, room: str = "Hall", bridge: dict | None = None
-) -> dict[str, Any]:
-    result = {"id": id_, "name": name, "category": category, "room": room}
-    if bridge:
-        result["bridge"] = bridge
-    return result
-
-
-ACCESSORIES = [
-    accessory("L-FRONT", "Front Door", "lock"),
-    accessory("L-GARAGE", "Garage Door", "lock", room="Garage"),
-    # A Home Assistant lock shared back to Apple Home: not offered by "Add lock".
-    accessory("L-BRIDGED", "Shed Lock", "lock", bridge=HA_BRIDGE),
-    # A contact sensor with the same name as the lock.
-    accessory("S-FRONT", "Front Door", "sensor"),
-    # The existing helpers, adopted or not.
-    accessory("SW-STATUS", "Front Door Lock status", "switch", bridge=HA_BRIDGE),
-    accessory("SW-LOCK", "Front Door Lock action lock", "switch", bridge=HA_BRIDGE),
-    accessory("SW-UNLOCK", "Front Door Lock action unlock", "switch", bridge=HA_BRIDGE),
-    # The integration's own switches, named exactly like the helpers.
-    accessory("OWN-STATUS", "Front Door Lock status", "switch", bridge=HA_BRIDGE),
-    accessory("OWN-LOCK", "Front Door Lock action lock", "switch", bridge=HA_BRIDGE),
-    accessory("OWN-UNLOCK", "Front Door Lock action unlock", "switch", bridge=HA_BRIDGE),
-    accessory("OWN-JAMMED", "Front Door Lock jammed", "switch", bridge=HA_BRIDGE),
-    accessory("OWN-UNKNOWN", "Front Door Lock unknown", "switch", bridge=HA_BRIDGE),
-    accessory("SW-STATE", "Front Door Lock state request", "switch", bridge=HA_BRIDGE),
-    accessory("SW-BATT", "Front Door Lock battery request", "switch", bridge=HA_BRIDGE),
-    accessory("LT-STATE", "HKLS state answer", "lightbulb", bridge=HA_BRIDGE),
-    accessory("LT-BATT", "HKLS battery answer", "lightbulb", bridge=HA_BRIDGE),
-    accessory("LT-KEY", "Front Door Lock command key", "lightbulb", bridge=HA_BRIDGE),
-    # Another bridge's lamp with the same name: never looked at for a serial number.
-    accessory("LT-CASETA", "HKLS state answer", "lightbulb", bridge=OTHER_BRIDGE),
-]
-# HomeKit Bridge sets an accessory's serial number to its entity id.
-SERIALS = {
-    "SW-STATUS": "input_boolean.lock_front_door_status",
-    "SW-LOCK": "input_boolean.lock_front_door_action_lock",
-    "SW-UNLOCK": "input_boolean.lock_front_door_action_unlock",
-    "OWN-STATUS": "switch.hkls_front_door_status",
-    "OWN-LOCK": "switch.hkls_front_door_lock",
-    "OWN-UNLOCK": "switch.hkls_front_door_unlock",
-    "OWN-JAMMED": "switch.hkls_front_door_jammed",
-    "OWN-UNKNOWN": "switch.hkls_front_door_unknown",
-    "SW-STATE": "switch.hkls_front_door_state_request",
-    "SW-BATT": "switch.hkls_front_door_battery_request",
-    "LT-STATE": "light.hkls_state_answer",
-    "LT-BATT": "light.hkls_battery_answer",
-    "LT-KEY": "light.hkls_front_door_command_key",
-    "LT-CASETA": "light.hkls_state_answer",
-}
-
-
 class Serials:
     """serial_of for make_plan, recording which accessories were looked up."""
 
@@ -132,15 +93,6 @@ class Serials:
     def __call__(self, accessory_id: str) -> str | None:
         self.looked_up.append(accessory_id)
         return self.serials.get(accessory_id)
-OTHER_SCENE = {"id": "SC-OTHER", "name": "Lock Doors", "action_count": 3}
-OTHER_RULE = {
-    "id": "AU-OTHER",
-    "name": "Front Door Locks",
-    "enabled": True,
-    "event_summary": "Front Door lock_current_state = locked",
-}
-# Starts with the letters of the prefix but not "zz HKLS ", so it is not ours.
-LOOKALIKE = {"id": "AU-LOOK", "name": "zz HKLSX test", "enabled": True, "event_summary": ""}
 
 
 # --- Planning -------------------------------------------------------------------------
@@ -407,220 +359,6 @@ def test_rule_args_with_scene_and_inline() -> None:
 # --- Running against a fake homeclaw-cli -----------------------------------------------
 
 
-# How HomeClaw reads values back, which is not always how they were given: a scene's
-# power as a number, a condition's lock state as a number, a trigger's lock state as a
-# word.
-READ_BACK_ACTION = {"power": {"true": "1", "false": "0"}}
-READ_BACK_CONDITION = {"lock_current_state": {"unlocked": "0", "locked": "1"}}
-READ_BACK_TRIGGER = {"lock_current_state": {"2": "jammed", "3": "unknown"}}
-
-
-def _read_back(table: dict, characteristic: str, value: str) -> str:
-    return table.get(characteristic, {}).get(value, value)
-
-
-def _options(args: list[str], option: str) -> list[str]:
-    return [args[i + 1] for i, a in enumerate(args) if a == option]
-
-
-class FakeHomeClaw:
-    """Answers homeclaw-cli commands from an in-memory home and records them.
-
-    Scenes and rules keep their content (actions; trigger, conditions and linked scenes),
-    read back in HomeClaw's forms. update-scene, automations edit and automations rewire
-    change it in place and keep the id.
-    """
-
-    def __init__(self, scenes: list[dict], automations: list[dict]) -> None:
-        self.accessories = copy.deepcopy(ACCESSORIES)
-        self.scenes = copy.deepcopy(scenes)
-        self.automations = copy.deepcopy(automations)
-        self.commands: list[list[str]] = []
-        self.stdin: list[Any] = []
-        self.counter = 0
-        self.on_create: Any = None
-        # Accessories whose serial number HomeClaw has cached, and those read live here.
-        self.cached: set[str] = {"SW-STATE", "LT-STATE"}
-        self.serials = dict(SERIALS)
-        self.read_live: set[str] = set()
-        # Accept updates without making them, to test the check afterwards.
-        self.ignore_updates = False
-        # Ids whose delete is accepted but not made, to test the check afterwards.
-        self.ignore_deletes: set[str] = set()
-        self.homes = [
-            {"id": "HC-HOME", "name": "Test Home", "is_primary": True, "is_selected": True},
-            {"id": "HC-OTHER", "name": "Other Home", "is_primary": False, "is_selected": False},
-        ]
-
-    def _scene(self, nameorid: str) -> dict | None:
-        return next((x for x in self.scenes if nameorid in (x["id"], x["name"])), None)
-
-    def _automation(self, id_: str) -> dict:
-        return next(a for a in self.automations if a["id"] == id_)
-
-    @staticmethod
-    def _actions(body: dict) -> list[dict]:
-        return [
-            {
-                "accessory_id": a["accessory_id"],
-                "characteristic": a["characteristic"],
-                "value": _read_back(READ_BACK_ACTION, a["characteristic"], a["value"]),
-            }
-            for a in body["actions"]
-        ]
-
-    @staticmethod
-    def _conditions(args: list[str]) -> list[dict]:
-        result = []
-        for raw in _options(args, "--condition-json"):
-            c = json.loads(raw)
-            result.append(
-                {
-                    "accessory_id": c["accessory"],
-                    "property": c["property"],
-                    "operator": c["operator"],
-                    "type": "characteristic",
-                    "value": _read_back(READ_BACK_CONDITION, c["property"], c["value"]),
-                }
-            )
-        return result
-
-    def __call__(self, command: list[str], input: str | None = None, **_: Any):
-        assert command[0] == CLI and "--json" in command
-        args = [a for a in command[1:] if a != "--json"]
-        self.commands.append(args)
-        dry = "--dry-run" in args
-        out: Any
-        if args == ["list"]:
-            out = self.accessories
-        elif args == ["config"]:
-            assert "--home" not in command
-            out = {"available_homes": self.homes, "config": {}}
-        elif args == ["list", "--category", "lock"]:
-            out = [a for a in self.accessories if a["category"] == "lock"]
-        elif args[0] == "get":
-            # Like HomeClaw: the cache holds "--" until the accessory has been read live.
-            live = args[2:] == []
-            assert live or args[2:] == ["--no-refresh"]
-            if live:
-                self.read_live.add(args[1])
-            serial = self.serials.get(args[1])
-            characteristics = [{"name": "name", "value": "x"}]
-            if serial is not None:
-                cached = args[1] in self.read_live or args[1] in self.cached
-                characteristics.append(
-                    {"name": "serial_number", "value": serial if cached else "--"}
-                )
-            out = {"id": args[1], "services": [{"characteristics": characteristics}]}
-        elif args == ["scenes"]:
-            out = self.scenes
-        elif args[:2] == ["automations", "list"]:
-            out = self.automations
-        elif args[0] == "get-scene":
-            out = self._scene(args[1])
-        elif args[:2] == ["automations", "get"]:
-            out = self._automation(args[2])
-        elif args[0] == "import-scene":
-            body = json.loads(input or "{}")
-            self.stdin.append(body)
-            out = {"name": body["name"], "dry_run": dry}
-            if not dry:
-                self.counter += 1
-                out["id"] = f"SC-NEW-{self.counter}"
-                actions = self._actions(body)
-                self.scenes.append(
-                    {
-                        "id": out["id"],
-                        "name": body["name"],
-                        "action_count": len(actions),
-                        "actions": actions,
-                    }
-                )
-        elif args[0] == "update-scene":
-            body = json.loads(input or "{}")
-            self.stdin.append(body)
-            scene = self._scene(body["id"])
-            assert scene is not None and "name" not in body
-            out = {"id": scene["id"], "name": scene["name"], "dry_run": dry}
-            if not dry and not self.ignore_updates:
-                scene["actions"] = self._actions(body)
-                scene["action_count"] = len(scene["actions"])
-        elif args[:2] == ["automations", "create"]:
-            name = args[args.index("--name") + 1]
-            out = {"name": name, "dry_run": dry}
-            if not dry:
-                self.counter += 1
-                out["id"] = f"AU-NEW-{self.counter}"
-                characteristic = args[args.index("--characteristic") + 1]
-                value = args[args.index("--trigger-value") + 1]
-                scene = self._scene(args[args.index("--scene") + 1])
-                assert scene is not None
-                self.automations.append(
-                    {
-                        "id": out["id"],
-                        "name": name,
-                        "enabled": True,
-                        "event_summary": f"{characteristic} = {value}",
-                        "events": [
-                            {
-                                "accessory_id": args[args.index("--accessory") + 1],
-                                "characteristic": characteristic,
-                                "trigger_value": _read_back(
-                                    READ_BACK_TRIGGER, characteristic, value
-                                ),
-                                "type": "characteristic",
-                            }
-                        ],
-                        "conditions": self._conditions(args),
-                        "action_sets": [{"id": scene["id"], "name": scene["name"]}],
-                    }
-                )
-                if self.on_create:
-                    self.on_create(self)
-        elif args[:2] == ["automations", "edit"]:
-            automation = self._automation(args[2])
-            out = {"id": automation["id"], "name": automation["name"], "dry_run": dry}
-            if not dry and not self.ignore_updates:
-                automation["conditions"] = self._conditions(args)
-        elif args[:2] == ["automations", "rewire"]:
-            automation = self._automation(args[2])
-            add = [self._scene(x) for x in _options(args, "--add-scene")]
-            if None in add:
-                # Like HomeClaw: an unknown scene fails before anything changes.
-                return subprocess.CompletedProcess(command, 1, "", "Scene not found")
-            remove = set(_options(args, "--remove-scene"))
-            kept = [x for x in automation["action_sets"] if x["id"] not in remove]
-            after = kept + [{"id": x["id"], "name": x["name"]} for x in add]
-            if not after:
-                return subprocess.CompletedProcess(command, 1, "", "no attached scenes")
-            out = {"id": automation["id"], "dry_run": dry}
-            if not dry and not self.ignore_updates:
-                automation["action_sets"] = after
-        elif args[:2] == ["automations", "delete"]:
-            if args[2] not in self.ignore_deletes:
-                self.automations = [a for a in self.automations if a["id"] != args[2]]
-            out = {"deleted": args[2]}
-        elif args[0] == "delete-scene":
-            if args[1] not in self.ignore_deletes:
-                self.scenes = [s for s in self.scenes if s["id"] != args[1]]
-            out = {"deleted": args[1]}
-        else:
-            raise AssertionError(f"unexpected command {args}")
-        return subprocess.CompletedProcess(command, 0, json.dumps(out), "")
-
-    def writes(self) -> list[list[str]]:
-        """Commands that would change the home."""
-        return [
-            c
-            for c in self.commands
-            if c
-            not in (["list"], ["list", "--category", "lock"], ["scenes"], ["automations", "list"], ["config"])
-            and c[0] not in ("get", "get-scene")
-            and c[:2] != ["automations", "get"]
-            and "--dry-run" not in c
-        ]
-
-
 def _args(
     tmp_path, apply: bool = False, delete: bool = False, specs=(), wanted_list=None
 ) -> argparse.Namespace:
@@ -676,21 +414,6 @@ def test_apply_creates_scenes_then_rules_and_checks(tmp_path) -> None:
     assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
     assert "Nothing to change." in lines
     assert len(fake.writes()) == 24
-
-
-def test_serial_number_from_cache_then_live() -> None:
-    fake = FakeHomeClaw([], [])
-    hc = HomeClaw(CLI, runner=fake)
-    # Cached: one `get --no-refresh`, no live read.
-    assert hc.serial_number("SW-STATE") == "switch.hkls_front_door_state_request"
-    assert fake.commands == [["get", "SW-STATE", "--no-refresh"]]
-    # Not cached ("--"): read live once, then cached.
-    assert hc.serial_number("SW-BATT") == "switch.hkls_front_door_battery_request"
-    assert fake.commands[1:] == [["get", "SW-BATT", "--no-refresh"], ["get", "SW-BATT"]]
-    assert hc.serial_number("SW-BATT") == "switch.hkls_front_door_battery_request"
-    assert fake.commands[3:] == [["get", "SW-BATT", "--no-refresh"]]
-    # No serial number at all.
-    assert hc.serial_number("L-FRONT") is None
 
 
 def test_apply_reports_a_change_to_something_not_ours(tmp_path) -> None:
@@ -809,129 +532,13 @@ def test_home_option_is_passed(tmp_path) -> None:
     assert seen and all(c[-2:] == ["--home", "Test Home"] for c in seen)
 
 
-def test_delete_needs_apply() -> None:
-    import pytest
-
-    with pytest.raises(SystemExit):
-        hkls_apply.parse_args(["--wanted", "x.json", "--delete"])
-
-
 # --- --remove-all --------------------------------------------------------------------------
-
-OURS_SCENES = [
-    {"id": "SC-A", "name": "zz HKLS locked", "action_count": 1},
-    {"id": "SC-B", "name": "zz HKLS Old Door lock", "action_count": 1},
-]
-OURS_RULES = [{"id": "AU-A", "name": "zz HKLS Old Door locked", "enabled": True}]
-
-
-def _uninstall_home() -> FakeHomeClaw:
-    return FakeHomeClaw([OTHER_SCENE, *OURS_SCENES], [OTHER_RULE, LOOKALIKE, *OURS_RULES])
-
-
-def _no_home_assistant(monkeypatch) -> None:
-    """Home Assistant's URL set in the environment, no token, and no network."""
-
-    def no_network(*_: Any, **__: Any):
-        raise AssertionError("Home Assistant may not be contacted")
-
-    monkeypatch.setattr(hkls_apply.urllib.request, "urlopen", no_network)
-    monkeypatch.setenv("HKLS_HA_URL", "http://ha.test:8123/")
-    monkeypatch.delenv("HKLS_HA_TOKEN", raising=False)
 
 
 def test_remove_all_prefix_is_the_integrations() -> None:
     from custom_components.homekit_lock_sync.const import APPLE_PREFIX
 
     assert hkls_apply.APPLE_PREFIX == APPLE_PREFIX
-
-
-def test_remove_all_dry_run_lists_everything_ours(monkeypatch, capsys) -> None:
-    _no_home_assistant(monkeypatch)
-    fake = _uninstall_home()
-    code, out, _ = _main(monkeypatch, capsys, ["--remove-all"], fake)
-    assert code == 0
-    lines = out.splitlines()
-    assert "Scenes: 0 to create, 0 to change, 0 unchanged, 2 no longer wanted" in lines
-    assert "Rules: 0 to create, 0 to change, 0 unchanged, 1 no longer wanted" in lines
-    assert "  - zz HKLS locked (SC-A)" in lines
-    assert "  - zz HKLS Old Door locked (AU-A)" in lines
-    assert not any("LOOK" in line or "OTHER" in line for line in lines)
-    assert lines[-1] == (
-        "Dry run: nothing changed. Run again with --remove-all --apply --delete to delete them."
-    )
-    assert fake.writes() == []
-    # No locks are read to be sent.
-    assert ["list", "--category", "lock"] not in fake.commands
-
-
-def test_remove_all_deletes_only_with_delete(monkeypatch, capsys) -> None:
-    _no_home_assistant(monkeypatch)
-    fake = _uninstall_home()
-    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply"], fake)
-    assert code == 0
-    assert out.splitlines()[-1] == (
-        "Nothing to change. Add --delete to remove what is no longer wanted."
-    )
-    assert fake.writes() == []
-
-    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply", "--delete"], fake)
-    assert code == 0
-    # Rules first, then scenes, each by name; only ours.
-    assert fake.writes() == [
-        ["automations", "delete", "AU-A"],
-        ["delete-scene", "SC-B"],
-        ["delete-scene", "SC-A"],
-    ]
-    assert [s["id"] for s in fake.scenes] == ["SC-OTHER"]
-    assert [a["id"] for a in fake.automations] == ["AU-OTHER", "AU-LOOK"]
-    assert out.splitlines()[-1] == (
-        'Checked: no scene or rule starting with "zz HKLS " is left; '
-        "nothing without the prefix changed."
-    )
-
-    code, out, _ = _main(monkeypatch, capsys, ["--remove-all"], fake)
-    assert code == 0
-    assert out.splitlines()[-1] == 'Nothing to delete: no scene or rule starts with "zz HKLS ".'
-
-
-def test_remove_all_check_finds_what_is_left(monkeypatch, capsys) -> None:
-    _no_home_assistant(monkeypatch)
-    fake = _uninstall_home()
-    fake.ignore_deletes = {"SC-B"}
-    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply", "--delete"], fake)
-    assert code == 1
-    assert '  ! scene "zz HKLS Old Door lock" (SC-B) was deleted but is still there' in out
-    assert "Checked:" not in out
-
-    # One that turns up during the run, not in the plan.
-    fake = _uninstall_home()
-
-    def runner(command: list[str], **kwargs: Any):
-        result = fake(command, **kwargs)
-        if command[1:3] == ["automations", "delete"]:
-            fake.scenes.append({"id": "SC-LATE", "name": "zz HKLS late", "action_count": 1})
-        return result
-
-    monkeypatch.setattr(hkls_apply, "HomeClaw", lambda cli, home: HomeClaw(CLI, home, runner=runner))
-    code = hkls_apply.main(["--remove-all", "--apply", "--delete", "--homekit-store", NO_STORE])
-    out = capsys.readouterr().out
-    assert code == 1
-    assert '  ! scene "zz HKLS late" (SC-LATE) starts with "zz HKLS " and is still there' in out
-
-
-def test_remove_all_takes_no_other_source() -> None:
-    import pytest
-
-    for argv in (
-        ["--remove-all", "--wanted", "x.json"],
-        ["--remove-all", "--locks-only"],
-        ["--remove-all", "--show-locks"],
-        ["--remove-all", "--delete"],
-    ):
-        with pytest.raises(SystemExit):
-            hkls_apply.parse_args(argv)
-    assert hkls_apply.parse_args(["--remove-all", "--apply", "--delete"]).remove_all
 
 
 # --- Sending the locks to Home Assistant -------------------------------------------------
@@ -973,19 +580,6 @@ class FakeHomeAssistant:
         if self.rules_answer is not None:
             return io.BytesIO(self.rules_answer)
         return io.BytesIO(json.dumps({"service_response": wanted()}).encode())
-
-
-# A store path that does not exist, so no test reads this Mac's own HomeKit store.
-NO_STORE = "/nonexistent/hkls-test/core.sqlite"
-
-
-def _ha_args(**kwargs: Any) -> argparse.Namespace:
-    defaults = {
-        "wanted": None, "ha_url": "http://ha.test:8123/", "token_file": None,
-        "apply": False, "delete": False, "locks_only": False, "show_locks": False,
-        "remove_all": False, "homekit_store": NO_STORE,
-    }
-    return argparse.Namespace(**{**defaults, **kwargs})
 
 
 def test_locks_are_sent_before_planning(monkeypatch) -> None:
@@ -1041,15 +635,6 @@ def test_older_home_assistant_without_the_action(monkeypatch) -> None:
     assert hkls_apply.run(_ha_args(locks_only=True), HomeClaw(CLI, runner=fake), lines.append) == 1
 
 
-def test_locks_only_takes_no_wanted_or_apply() -> None:
-    import pytest
-
-    for argv in (["--locks-only", "--wanted", "x.json"], ["--locks-only", "--apply"]):
-        with pytest.raises(SystemExit):
-            hkls_apply.parse_args(argv)
-    assert hkls_apply.parse_args(["--locks-only", "--ha-url", "http://ha.test"]).locks_only
-
-
 # --- Bringing existing scenes and rules up to date -------------------------------------
 
 
@@ -1086,19 +671,6 @@ def _old_home(tmp_path) -> FakeHomeClaw:
 
 def _new(tmp_path, apply: bool = False) -> argparse.Namespace:
     return _args(tmp_path, apply=apply, specs=[lock_spec(adopted=False)])
-
-
-def test_values_in_either_form() -> None:
-    """Both sides are compared in HomeKit's numbers."""
-    number = hkls_apply.homekit_number
-    assert number("power", "true") == number("power", "1") == "1"
-    assert number("power", "false") == number("power", "0") == "0"
-    assert number("power", True) == "1"
-    for word, value in (("unlocked", "0"), ("locked", "1"), ("jammed", "2"), ("unknown", "3")):
-        assert number("lock_current_state", word) == number("lock_current_state", value) == value
-    assert number("lock_target_state", "secured") == number("lock_target_state", "1") == "1"
-    assert number("brightness", "100.0") == number("brightness", 100) == "100"
-    assert number("battery_level", "50") == "50"
 
 
 def test_content_read_back_in_homeclaw_forms_is_unchanged(tmp_path) -> None:
@@ -1383,61 +955,6 @@ def test_empty_trigger_does_not_hide_other_problems(tmp_path) -> None:
 
 # --- Apple's HomeKit store: model and device id for each lock ---------------------------
 
-FRONT_ID = "AA:00:00:00:00:01"
-GARAGE_ID = "BB:00:00:00:00:02"
-
-
-def store_row(
-    name: str, home: int, category: int, device_id: str, model: str = "Lock 1",
-    serial: str | None = None, provided: str = "Lock 00001",
-) -> tuple:
-    """ZCONFIGUREDNAME, ZPROVIDEDNAME, ZMODEL, ZSERIALNUMBER, ZPAIRINGUSERNAME,
-    ZIDENTIFIER, ZACCESSORYCATEGORY, ZHOME."""
-    return (name, provided, model, serial, device_id, device_id, category, home)
-
-
-HOME_ROWS = [
-    store_row("Front Door", 1, 6, FRONT_ID, serial="SER-FRONT"),
-    # A contact sensor with the lock's name.
-    store_row("Front Door", 1, 10, "aa:bb:cc:dd:ee:ff", model="Sensor 1"),
-    store_row("Garage Door", 1, 6, GARAGE_ID, model="Lock 2"),
-    # Another home with a lock of the same name.
-    store_row("Front Door", 2, 6, "CC:00:00:00:00:03"),
-]
-
-
-class Store:
-    """A HomeKit store like Apple's, in WAL mode with its rows still in the -wal file,
-    held open as homed holds it."""
-
-    def __init__(self, tmp_path: Path, rows: list[tuple], homes=("Test Home", "Other Home")):
-        self.path = tmp_path / "HomeKit" / "core.sqlite"
-        self.path.parent.mkdir()
-        self.connection = sqlite3.connect(str(self.path))
-        self.connection.execute("PRAGMA journal_mode=WAL")
-        self.connection.execute("PRAGMA wal_autocheckpoint=0")
-        self.connection.execute("CREATE TABLE ZMKFHOME (Z_PK INTEGER PRIMARY KEY, ZNAME VARCHAR)")
-        self.connection.execute(
-            "CREATE TABLE ZMKFACCESSORY (Z_PK INTEGER PRIMARY KEY, ZCONFIGUREDNAME VARCHAR, "
-            "ZPROVIDEDNAME VARCHAR, ZMODEL VARCHAR, ZSERIALNUMBER VARCHAR, "
-            "ZPAIRINGUSERNAME VARCHAR, ZIDENTIFIER VARCHAR, ZACCESSORYCATEGORY INTEGER, "
-            "ZHOME INTEGER)"
-        )
-        self.connection.executemany(
-            "INSERT INTO ZMKFHOME (Z_PK, ZNAME) VALUES (?, ?)", list(enumerate(homes, 1))
-        )
-        self.connection.executemany(
-            "INSERT INTO ZMKFACCESSORY (ZCONFIGUREDNAME, ZPROVIDEDNAME, ZMODEL, ZSERIALNUMBER, "
-            "ZPAIRINGUSERNAME, ZIDENTIFIER, ZACCESSORYCATEGORY, ZHOME) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        )
-        self.connection.commit()
-        assert self.path.with_name("core.sqlite-wal").stat().st_size > 0
-
-    def close(self) -> None:
-        self.connection.close()
-
 
 def _locks_sent(ha: FakeHomeAssistant) -> list[dict]:
     return next(body["locks"] for url, _, body in ha.requests if url.endswith("/set_apple_locks"))
@@ -1576,57 +1093,7 @@ def test_store_unreadable(monkeypatch, tmp_path) -> None:
         assert fake.commands == [["list", "--category", "lock"]]
 
 
-def test_show_locks_sends_nothing(monkeypatch, tmp_path) -> None:
-    """--show-locks prints what would be sent and needs no Home Assistant."""
-
-    def no_network(*_: Any, **__: Any):
-        raise AssertionError("nothing may be sent")
-
-    monkeypatch.setattr(hkls_apply.urllib.request, "urlopen", no_network)
-    monkeypatch.delenv("HKLS_HA_TOKEN", raising=False)
-    store = Store(tmp_path, HOME_ROWS)
-    fake = FakeHomeClaw([], [])
-    lines: list[str] = []
-    args = _ha_args(show_locks=True, ha_url=None, homekit_store=str(store.path))
-    assert hkls_apply.run(args, HomeClaw(CLI, runner=fake), lines.append) == 0
-    store.close()
-    assert lines[:3] == [
-        "Would send 2 locks to Home Assistant (nothing sent):",
-        f"  Front Door (Hall): model Lock 1, device id {FRONT_ID}",
-        f"  Garage Door (Garage): model Lock 2, device id {GARAGE_ID}",
-    ]
-    assert json.loads(lines[3])["locks"][1]["device_id"] == GARAGE_ID
-    assert fake.writes() == []
-
-
-def test_show_locks_takes_no_other_mode() -> None:
-    import pytest
-
-    for argv in (["--show-locks", "--apply"], ["--show-locks", "--locks-only"],
-                 ["--show-locks", "--wanted", "x.json"]):
-        with pytest.raises(SystemExit):
-            hkls_apply.parse_args(argv)
-    args = hkls_apply.parse_args(["--show-locks"])
-    assert args.show_locks and args.homekit_store == "~/Library/HomeKit/core.sqlite"
-
-
 # --- Ordinary failures: one line each, no traceback -------------------------------------
-
-
-def _main(monkeypatch, capsys, argv: list[str], fake: FakeHomeClaw | None = None):
-    """Run main() with homeclaw-cli replaced by fake (if given); return the exit code,
-    stdout and stderr."""
-    if fake is not None:
-        monkeypatch.setattr(hkls_apply, "HomeClaw", lambda cli, home: HomeClaw(CLI, home, runner=fake))
-    code = hkls_apply.main([*argv, "--homekit-store", NO_STORE])
-    out, err = capsys.readouterr()
-    return code, out, err
-
-
-def _with_ha(monkeypatch, ha: FakeHomeAssistant | Any) -> list[str]:
-    monkeypatch.setattr(hkls_apply.urllib.request, "urlopen", ha)
-    monkeypatch.setenv("HKLS_HA_TOKEN", "secret")
-    return ["--ha-url", "http://ha.test:8123/"]
 
 
 def test_homeclaw_not_found(monkeypatch, capsys, tmp_path) -> None:
@@ -1648,47 +1115,6 @@ def test_homeclaw_cannot_be_run(monkeypatch, capsys, tmp_path) -> None:
         f"error: cannot run homeclaw-cli at {cli}: Permission denied. Give the path of "
         "HomeClaw's homeclaw-cli with --cli.\n"
     )
-
-
-def test_homeclaw_hangs() -> None:
-    import pytest
-
-    def hang(command: list[str], **kwargs: Any):
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    with pytest.raises(hkls_apply.HomeClawError) as err:
-        HomeClaw(CLI, runner=hang).scenes()
-    assert str(err.value) == (
-        'homeclaw-cli did not answer "scenes" within 15 minutes. Check that HomeClaw is '
-        "running and can reach the home, then run again."
-    )
-
-
-def test_homeclaw_prints_no_json() -> None:
-    import pytest
-
-    def chatty(command: list[str], **kwargs: Any):
-        return subprocess.CompletedProcess(command, 0, "HomeClaw is\n  not running\n", "")
-
-    with pytest.raises(hkls_apply.HomeClawError) as err:
-        HomeClaw(CLI, runner=chatty).automations()
-    assert str(err.value) == (
-        'homeclaw-cli automations list did not print JSON: "HomeClaw is not running". '
-        "Check that HomeClaw is running and up to date."
-    )
-
-
-def test_wanted_file_cannot_be_read(monkeypatch, capsys, tmp_path) -> None:
-    fake = FakeHomeClaw([], [])
-    missing = str(tmp_path / "missing.json")
-    code, _, err = _main(monkeypatch, capsys, ["--wanted", missing], fake)
-    assert (code, err) == (2, f"error: cannot read --wanted {missing}: No such file or directory.\n")
-    broken = tmp_path / "broken.json"
-    broken.write_text("{")
-    code, _, err = _main(monkeypatch, capsys, ["--wanted", str(broken)], fake)
-    assert code == 2
-    assert err.startswith(f"error: cannot read --wanted {broken}: Expecting property name")
-    assert fake.commands == []
 
 
 def test_token_file_cannot_be_read(monkeypatch, capsys, tmp_path) -> None:
@@ -1713,25 +1139,6 @@ def test_ha_url_is_not_a_url(monkeypatch, capsys) -> None:
              "example http://homeassistant.local:8123.\n"),
         )
     assert ha.requests == []
-
-
-def test_home_assistant_cannot_be_reached(monkeypatch, capsys) -> None:
-    import urllib.error
-
-    def refused(request, timeout: float):
-        raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
-
-    def times_out(request, timeout: float):
-        raise TimeoutError("timed out")
-
-    for urlopen, reason in ((refused, "[Errno 61] Connection refused"), (times_out, "timed out")):
-        argv = _with_ha(monkeypatch, urlopen)
-        code, _, err = _main(monkeypatch, capsys, argv, FakeHomeClaw([], []))
-        assert (code, err) == (
-            1,
-            (f"error: cannot reach Home Assistant at http://ha.test:8123/: {reason}. Check "
-             "--ha-url (or HKLS_HA_URL) and that Home Assistant is running.\n"),
-        )
 
 
 def test_token_refused_stops_at_once(monkeypatch, capsys) -> None:
