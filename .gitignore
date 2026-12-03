@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+.venv39/
 .DS_Store

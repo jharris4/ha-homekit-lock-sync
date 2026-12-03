@@ -272,6 +272,14 @@ python3.14 -m venv .venv
 .venv/bin/ruff check custom_components tests apple
 ```
 
+CI runs these on every push and pull request. The Mac script must also run on Python 3.9, the version macOS ships, so CI runs its tests that need nothing from the integration (`tests/test_apple_script.py`) on 3.9 too:
+
+```sh
+/usr/bin/python3 -m venv .venv39
+.venv39/bin/pip install -r tests/requirements_script.txt
+.venv39/bin/python -m pytest --noconftest tests/test_apple_script.py
+```
+
 ### Releasing
 
 Users get releases: the Marketplace offers the newest GitHub release, not the default branch. The Mac script is not installed by the Marketplace; users download it with the release (see [Getting the Mac script](#getting-the-mac-script)), so a change to the script needs a release too.
