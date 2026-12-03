@@ -115,6 +115,7 @@ def apple_rules_for(hub: Hub) -> dict:
     specs = [
         LockSpec(
             apple_name=lock.apple_name,
+            homeclaw_id=lock.homeclaw_id,
             status=bridged(lock.status),
             status_adopted=lock.status.adopted,
             jammed=bridged(lock.jammed) if lock.jammed is not None else None,

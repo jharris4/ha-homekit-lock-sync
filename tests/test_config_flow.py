@@ -713,3 +713,131 @@ async def test_set_apple_locks_model_and_device_id(
     stored = hass_storage[STORAGE_KEY]["data"]["locks"]
     assert (stored[0]["model"], stored[0]["device_id"]) == ("Lock 1", FRONT_ID)
     assert (stored[1]["model"], stored[1]["device_id"]) == (None, None)
+
+
+# --- The lock's HomeClaw id -------------------------------------------------------------
+
+TWO_CELLAR_DOORS = [
+    {"id": "ID-CELLAR-IN", "name": "Cellar Door", "room": "Cellar"},
+    {"id": "ID-CELLAR-GAR", "name": "Cellar Door", "room": "Garage"},
+]
+
+
+def _lock_refs(rules: dict) -> list[dict[str, str]]:
+    """Every reference to a real lock in the wanted list."""
+    refs = [a["accessory"] for s in rules["scenes"] for a in s["actions"]]
+    for rule in rules["rules"]:
+        refs.append(rule["trigger"]["accessory"])
+        refs.extend(c["accessory"] for c in rule["conditions"])
+    return [ref for ref in refs if ref["category"] == "lock"]
+
+
+async def test_picked_lock_stores_its_homeclaw_id(hass: HomeAssistant) -> None:
+    """Of two locks of one name, the one picked is stored by its id, and the wanted
+    list carries it. The other is not offered: its name is taken."""
+    entry = await setup_entry(hass)
+    await _set_apple_locks(hass, [*APPLE_LOCKS, *TWO_CELLAR_DOORS])
+    result = await _start_lock_flow(hass, entry.entry_id, step="pick")
+    assert ("ID-CELLAR-GAR", "Cellar Door (Garage)") in _options(result)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_lock": "ID-CELLAR-GAR"}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Garage Cellar Door", "apple_name": "Cellar Door"}
+    )
+    result = await _no_check(hass, result)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert dict(next(iter(entry.subentries.values())).data) == {
+        "name": "Garage Cellar Door",
+        "key": "garage_cellar_door",
+        "apple_name": "Cellar Door",
+        "homeclaw_id": "ID-CELLAR-GAR",
+    }
+
+    rules = await hass.services.async_call(
+        DOMAIN, "apple_rules", {}, blocking=True, return_response=True
+    )
+    refs = _lock_refs(rules)
+    assert refs
+    assert all(
+        ref == {"name": "Cellar Door", "category": "lock", "homeclaw_id": "ID-CELLAR-GAR"}
+        for ref in refs
+    )
+
+    result = await _start_lock_flow(hass, entry.entry_id, step="pick")
+    assert [value for value, _ in _options(result)] == [
+        "ID-FRONT",
+        "ID-GARAGE",
+        "ID-SIDE",
+        "manual",
+    ]
+
+
+async def test_picker_hides_by_id_and_by_name_ignoring_case(hass: HomeAssistant) -> None:
+    """A lock is added when a lock stores its id (renamed in the Home app since) or has
+    its Apple name in any case."""
+    entry = await setup_entry(
+        hass,
+        lock_subentry("Garage", apple_name="Old Garage Name", homeclaw_id="ID-GARAGE"),
+        lock_subentry("Front", apple_name="front door"),
+    )
+    await _set_apple_locks(hass, APPLE_LOCKS)
+    result = await _start_lock_flow(hass, entry.entry_id, step="pick")
+    assert [value for value, _ in _options(result)] == ["ID-SIDE", "manual"]
+
+
+async def test_entered_by_hand_gets_the_homeclaw_id_by_name(hass: HomeAssistant) -> None:
+    """A lock entered by hand, or picked and then given another Apple name, gets the id
+    of the one listed lock with exactly that name; else none."""
+    entry = await setup_entry(hass)
+    await _set_apple_locks(hass, [*APPLE_LOCKS, *TWO_CELLAR_DOORS])
+    for name, choice, apple_name, homeclaw_id in (
+        ("Gate", "manual", "Side Gate", "ID-SIDE"),
+        ("Shed", "manual", "Shed Door", None),
+        ("Front", "ID-GARAGE", "Front Door", "ID-FRONT"),
+        ("Cellar", "manual", "Cellar Door", None),
+    ):
+        result = await _start_lock_flow(hass, entry.entry_id, step="pick")
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], {"apple_lock": choice}
+        )
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], {"name": name, "apple_name": apple_name}
+        )
+        result = await _no_check(hass, result)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        data = next(s.data for s in entry.subentries.values() if s.title == name)
+        assert data.get("homeclaw_id") == homeclaw_id, name
+
+
+async def test_reconfigure_keeps_replaces_or_drops_the_homeclaw_id(
+    hass: HomeAssistant,
+) -> None:
+    """Saving Reconfigure keeps the id while the Apple name is unchanged and the list has
+    the id or is empty; otherwise it takes the id of the one listed lock of the name."""
+    entry = await setup_entry(hass, lock_subentry("Front Door", homeclaw_id="ID-OLD"))
+    subentry_id = next(iter(entry.subentries))
+
+    async def save(apple_name: str) -> str | None:
+        result = await _reconfigure(hass, entry, subentry_id)
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], {"apple_name": apple_name, "device_id": "none"}
+        )
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        return entry.subentries[subentry_id].data.get("homeclaw_id")
+
+    # No list sent: kept.
+    assert await save("Front Door") == "ID-OLD"
+    # The list has the name under another id (paired again): replaced.
+    await _set_apple_locks(hass, APPLE_LOCKS)
+    assert await save("Front Door") == "ID-FRONT"
+    # Kept while the list has it.
+    assert await save("Front Door") == "ID-FRONT"
+    # Another Apple name: that lock's id, or none.
+    assert await save("Side Gate") == "ID-SIDE"
+    assert await save("Shed Door") is None
+    # A lock without an id gets one when its name is listed.
+    assert await save("Front Door") == "ID-FRONT"

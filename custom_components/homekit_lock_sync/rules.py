@@ -3,10 +3,11 @@
 The result is plain JSON: the `homekit_lock_sync.apple_rules` action returns it and the Mac
 script in apple/ applies it with homeclaw-cli. Accessories are named as Apple Home shows
 them, with a HomeKit category, because names alone are not unique (a lock and a contact
-sensor are both called "Front Door", for example). An accessory HomeKit Bridge shares also
-carries its HomeKit serial number, which HomeKit Bridge sets to the entity id; the script
-finds such accessories by it, so a duplicate name or a rename in the Home app does not
-matter. Values are strings, as HomeClaw takes them.
+sensor are both called "Front Door", for example). The lock also carries its HomeClaw id
+when the integration has it; the script finds the lock by that, and by name otherwise. An
+accessory HomeKit Bridge shares also carries its HomeKit serial number, which HomeKit
+Bridge sets to the entity id; the script finds such accessories by it, so a duplicate name
+or a rename in the Home app does not matter. Values are strings, as HomeClaw takes them.
 """
 
 from __future__ import annotations
@@ -51,11 +52,17 @@ class LockSpec:
     unknown: Bridged | None = None
     # The key dimmer, which a lock has unless both its commands are adopted.
     command_key: Bridged | None = None
+    # The lock's accessory id in HomeClaw, if known.
+    homeclaw_id: str | None = None
 
 
-def _lock(apple_name: str) -> dict[str, str]:
-    """The lock itself is paired to Apple Home, not bridged: name and category only."""
-    return {"name": apple_name, "category": CATEGORY_LOCK}
+def _lock(apple_name: str, homeclaw_id: str | None = None) -> dict[str, str]:
+    """The lock itself is paired to Apple Home, not bridged: name and category, and its
+    HomeClaw id if known."""
+    ref = {"name": apple_name, "category": CATEGORY_LOCK}
+    if homeclaw_id:
+        ref["homeclaw_id"] = homeclaw_id
+    return ref
 
 
 def _bridged(accessory: Bridged, category: str) -> dict[str, str]:
@@ -90,14 +97,17 @@ def _rule(
     return {"name": name, "trigger": trigger, "conditions": conditions or [], "scene": scene}
 
 
-def battery_conditions(apple_name: str, band: int) -> list[dict[str, Any]]:
+def battery_conditions(
+    apple_name: str, band: int, homeclaw_id: str | None = None
+) -> list[dict[str, Any]]:
     """Battery range conditions for band: above the band below it and at most band,
     with one condition only for the lowest and the highest band."""
+    lock = _lock(apple_name, homeclaw_id)
     conditions = []
     if band != BATTERY_BANDS[0]:
-        conditions.append(_condition(_lock(apple_name), "battery_level", ">", band - 10))
+        conditions.append(_condition(lock, "battery_level", ">", band - 10))
     if band != BATTERY_BANDS[-1]:
-        conditions.append(_condition(_lock(apple_name), "battery_level", "<=", band))
+        conditions.append(_condition(lock, "battery_level", "<=", band))
     return conditions
 
 
@@ -128,6 +138,7 @@ def build_apple_rules(
 
     for lock in locks:
         a = lock.apple_name
+        real_lock = _lock(a, lock.homeclaw_id)
         state_trigger = _trigger(_bridged(lock.state_request, CATEGORY_SWITCH), "power", "true")
         if lock.status_adopted:
             # Its status helper holds locked or not locked only.
@@ -143,7 +154,7 @@ def build_apple_rules(
                 f"{p} {a} {state}",
                 state_trigger,
                 f"{p} {state}",
-                [_condition(_lock(a), "lock_current_state", operator, value)],
+                [_condition(real_lock, "lock_current_state", operator, value)],
             )
             for state, operator, value in state_rules
         )
@@ -155,7 +166,7 @@ def build_apple_rules(
                 f"{p} {a} battery {band}",
                 battery_trigger,
                 f"{p} battery {band}",
-                battery_conditions(a, band),
+                battery_conditions(a, band, lock.homeclaw_id),
             )
             for band in BATTERY_BANDS
         )
@@ -191,7 +202,7 @@ def build_apple_rules(
                 rules.append(
                     _rule(
                         f"{p} {a} reports {state}",
-                        _trigger(_lock(a), "lock_current_state", state),
+                        _trigger(real_lock, "lock_current_state", state),
                         scene,
                     )
                 )
@@ -205,7 +216,7 @@ def build_apple_rules(
             key = _bridged(lock.command_key, CATEGORY_LIGHT)
             scene = f"{p} {a} {command}"
             scenes.append(
-                {"name": scene, "actions": [_action(_lock(a), "lock_target_state", target)]}
+                {"name": scene, "actions": [_action(real_lock, "lock_target_state", target)]}
             )
             # The switch alone moves no door: the lock's key must be on, at the
             # brightness Home Assistant sets for this command and nothing else does.

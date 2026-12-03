@@ -29,13 +29,14 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util, slugify
 
-from .apple_locks import AppleLock, async_get_apple_locks
+from .apple_locks import AppleLock, AppleLocks, async_get_apple_locks
 from .const import (
     CONF_ANSWER_TIMEOUT,
     CONF_APPLE_NAME,
     CONF_BATTERY_INTERVAL,
     CONF_COMMAND_TIMEOUT,
     CONF_DEVICE_ID,
+    CONF_HOMECLAW_ID,
     CONF_KEY,
     CONF_LOCK_ENTITY,
     CONF_NAME,
@@ -170,6 +171,23 @@ def _apple_name_error(apple_name: str, entry: ConfigEntry, own: str | None = Non
     return None
 
 
+def homeclaw_id_for(
+    apple_name: str, apple_locks: AppleLocks, keep: AppleLock | str | None = None
+) -> str | None:
+    """The HomeClaw id to store for a lock with this Apple name. keep is the lock picked
+    in "Add lock", kept while the Apple name is still its name; or the id the lock stored
+    before "Reconfigure" with the same Apple name, kept while the Apple list has it or is
+    empty. Otherwise the id of the one lock in the Apple list with exactly this name;
+    else none."""
+    if isinstance(keep, AppleLock):
+        if keep.name == apple_name:
+            return keep.id
+    elif keep and (not apple_locks.locks or apple_locks.by_id(keep) is not None):
+        return keep
+    found = apple_locks.by_name(apple_name)
+    return found.id if found is not None else None
+
+
 def suggested_name(apple_name: str) -> str:
     """The Home Assistant name for a lock with this Apple name. A trailing "Lock" is
     dropped, since the lock entity adds one ("Front Door" gives "Front Door Lock")."""
@@ -276,12 +294,17 @@ class LockSubentryFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Offer the locks the Mac script found in Apple Home, if it has sent any that
-        are not added yet; otherwise go straight to the form."""
+        are not added yet; otherwise go straight to the form. A lock is added when a lock
+        stores its HomeClaw id, or has its Apple name, ignoring case as the form does."""
         apple_locks = await async_get_apple_locks(self.hass)
-        added = {
-            sub.data.get(CONF_APPLE_NAME) for sub in self._get_entry().subentries.values()
-        }
-        self._apple_locks = [lock for lock in apple_locks.locks if lock.name not in added]
+        subentries = self._get_entry().subentries.values()
+        added_ids = {sub.data.get(CONF_HOMECLAW_ID) for sub in subentries} - {None}
+        added_names = {sub.data.get(CONF_APPLE_NAME, "").casefold() for sub in subentries}
+        self._apple_locks = [
+            lock
+            for lock in apple_locks.locks
+            if lock.id not in added_ids and lock.name.casefold() not in added_names
+        ]
         if self._apple_locks:
             return await self.async_step_pick()
         return await self.async_step_details()
@@ -351,6 +374,9 @@ class LockSubentryFlow(ConfigSubentryFlow):
                     CONF_KEY: key,
                     CONF_APPLE_NAME: apple_name,
                 }
+                apple_locks = await async_get_apple_locks(self.hass)
+                if homeclaw_id := homeclaw_id_for(apple_name, apple_locks, self._apple_lock):
+                    data[CONF_HOMECLAW_ID] = homeclaw_id
                 data.update({k: user_input[k] for k in ADOPTED_KEYS if user_input.get(k)})
                 self._data = data
                 return await self.async_step_reachability()
@@ -391,8 +417,8 @@ class LockSubentryFlow(ConfigSubentryFlow):
         apple_lock = self._apple_lock
         if apple_lock is None:
             # Entered by hand: the Apple list may still know the lock by its name.
-            apple_lock = (await async_get_apple_locks(self.hass)).by_name(
-                self._data[CONF_APPLE_NAME]
+            apple_lock = (await async_get_apple_locks(self.hass)).by_id(
+                self._data.get(CONF_HOMECLAW_ID)
             )
         # The device id the Mac script sent is offered even when no record has it now,
         # unless another lock has it.
@@ -436,15 +462,24 @@ class LockSubentryFlow(ConfigSubentryFlow):
                     CONF_KEY: subentry.data[CONF_KEY],
                     CONF_APPLE_NAME: apple_name,
                 }
+                stored_id = (
+                    subentry.data.get(CONF_HOMECLAW_ID)
+                    if apple_name == subentry.data[CONF_APPLE_NAME]
+                    else None
+                )
+                apple_locks = await async_get_apple_locks(self.hass)
+                if homeclaw_id := homeclaw_id_for(apple_name, apple_locks, stored_id):
+                    data[CONF_HOMECLAW_ID] = homeclaw_id
                 data.update({k: user_input[k] for k in ADOPTED_KEYS if user_input.get(k)})
                 data = _with_device_id(data, user_input.get(CONF_DEVICE_ID))
                 return self.async_update_and_abort(self._get_entry(), subentry, data=data)
 
         stored = subentry.data.get(CONF_DEVICE_ID)
         records = free_records(await async_lock_records(self.hass), taken, stored)
-        apple_lock = (await async_get_apple_locks(self.hass)).by_name(
-            subentry.data[CONF_APPLE_NAME]
-        )
+        apple_locks = await async_get_apple_locks(self.hass)
+        apple_lock = apple_locks.by_id(
+            subentry.data.get(CONF_HOMECLAW_ID)
+        ) or apple_locks.by_name(subentry.data[CONF_APPLE_NAME])
         preselected = preselected_device_id(records, apple_lock, stored, taken)
         if preselected is None and not records:
             preselected = NO_CHECK

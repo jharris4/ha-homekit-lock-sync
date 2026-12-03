@@ -45,6 +45,7 @@ from custom_components.homekit_lock_sync.config_flow import DEFAULT_OPTIONS
 from custom_components.homekit_lock_sync.const import (
     CONF_APPLE_NAME,
     CONF_DEVICE_ID,
+    CONF_HOMECLAW_ID,
     CONF_KEY,
     CONF_NAME,
     DOMAIN,
@@ -213,6 +214,7 @@ def lock_subentry(
     name: str = "Front Door",
     apple_name: str | None = None,
     device_id: str | None = None,
+    homeclaw_id: str | None = None,
     **adopted: str,
 ) -> ConfigSubentryData:
     """A lock subentry as the flow makes it. adopted: status_entity= and so on."""
@@ -220,6 +222,8 @@ def lock_subentry(
     data = {CONF_NAME: name, CONF_KEY: key, CONF_APPLE_NAME: apple_name or name, **adopted}
     if device_id:
         data[CONF_DEVICE_ID] = device_id
+    if homeclaw_id:
+        data[CONF_HOMECLAW_ID] = homeclaw_id
     return ConfigSubentryData(
         data=data,
         subentry_type=SUBENTRY_LOCK,

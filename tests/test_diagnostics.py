@@ -33,6 +33,11 @@ SHED_INSTANCE = "Gooseberry Encode"
 SHED_ADDRESS = "2a02:1810::b2"
 ROOM = "Pelican Room"
 APPLE_ID = "HC-ID-NARWHAL"
+# The shed stores its HomeClaw id; Apple Home has it under another name.
+SHED_HOMECLAW_ID = "HC-ID-OCELOT"
+SHED_APPLE = "Ocelot Gate"
+# Another lock in Apple Home with the shed's Apple name: not the shed, which stores its id.
+OTHER_SHED_ID = "HC-ID-PLATYPUS"
 SECRETS = (
     PORCH,
     PORCH_APPLE,
@@ -46,6 +51,9 @@ SECRETS = (
     SHED_ADDRESS,
     ROOM,
     APPLE_ID,
+    SHED_HOMECLAW_ID,
+    SHED_APPLE,
+    OTHER_SHED_ID,
     # The words alone, which entity ids and keys are made from.
     "zanzibar",
     "quokka",
@@ -55,6 +63,8 @@ SECRETS = (
     "gooseberry",
     "pelican",
     "narwhal",
+    "ocelot",
+    "platypus",
 )
 
 
@@ -83,7 +93,7 @@ async def _setup(
         lock_subentry(
             PORCH, apple_name=PORCH_APPLE, device_id=PORCH_ID, status_entity=PORCH_HELPER
         ),
-        lock_subentry(SHED, device_id=SHED_ID),
+        lock_subentry(SHED, device_id=SHED_ID, homeclaw_id=SHED_HOMECLAW_ID),
     )
     apple = fake_apple(FakeLock("zanzibar_porch"), FakeLock("kestrel_shed"))
     apple.use_helpers(
@@ -103,7 +113,9 @@ async def _setup(
                     "room": ROOM,
                     "model": "Lock 1",
                     "device_id": PORCH_ID,
-                }
+                },
+                {"id": SHED_HOMECLAW_ID, "name": SHED_APPLE},
+                {"id": OTHER_SHED_ID, "name": SHED},
             ]
         },
         blocking=True,
@@ -152,10 +164,14 @@ async def test_what_it_shows(
 
     porch, shed = data["locks"]
     assert (porch["lock"], shed["lock"]) == ("lock 1", "lock 2")
-    # The Apple list has the porch's Apple name in other case, and not the shed's.
+    # The Apple list has the porch's Apple name in other case, and the shed's exactly
+    # (another lock's).
     assert porch["apple_name_in_apple_list"] == "ignoring case"
-    assert shed["apple_name_in_apple_list"] == "no"
+    assert shed["apple_name_in_apple_list"] == "exact"
     assert porch["device_id"] == "**REDACTED**"
+    # Only the shed stores a HomeClaw id, and the Apple list has it.
+    assert (porch["homeclaw_id"], porch["homeclaw_id_in_apple_list"]) == (None, None)
+    assert (shed["homeclaw_id"], shed["homeclaw_id_in_apple_list"]) == ("**REDACTED**", True)
     assert porch["available"] is True and porch["is_locked"] is True
     assert porch["state_misses"] == 0 and porch["battery"] == 100
     assert porch["switches"]["status"] == {
@@ -191,7 +207,11 @@ async def test_what_it_shows(
     assert shed["reachability"]["last_check"] == "no reply"
     assert shed["reachability"]["rounds_never_replied"] >= 2
 
+    # The shed is matched by its HomeClaw id, the porch by its Apple name; the lock with
+    # the shed's Apple name is not the shed.
     assert data["apple_list"]["locks"] == [
+        {"added_as": None, "room": None, "model": None, "device_id": None},
+        {"added_as": "lock 2", "room": None, "model": None, "device_id": None},
         {
             "added_as": "lock 1",
             "room": "**REDACTED**",
@@ -228,6 +248,8 @@ async def test_entry_not_loaded(
             "lock": "lock 1",
             "subentry_id": data["locks"][0]["subentry_id"],
             "apple_name_in_apple_list": "no",
+            "homeclaw_id": None,
+            "homeclaw_id_in_apple_list": None,
             "device_id": "**REDACTED**",
         }
     ]

@@ -18,6 +18,7 @@ from .const import (
     BATTERY_STALE_INTERVALS,
     CONF_APPLE_NAME,
     CONF_DEVICE_ID,
+    CONF_HOMECLAW_ID,
     CONF_KEY,
     CONF_LOCK_ENTITY,
     CONF_NAME,
@@ -60,6 +61,7 @@ class SyncedLock:
         self.name: str = data[CONF_NAME]
         self.key: str = data[CONF_KEY]
         self.apple_name: str = data[CONF_APPLE_NAME]
+        self.homeclaw_id: str | None = data.get(CONF_HOMECLAW_ID)
 
         self.status = self._point(data.get(CONF_STATUS_ENTITY), "status", "status", True)
         # Apple's jammed and unknown each have a switch of their own, only beside the

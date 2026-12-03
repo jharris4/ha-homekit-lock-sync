@@ -11,6 +11,7 @@ Python 3.9; FakeHomeClaw and the other fakes are in apple_fakes.py.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sqlite3
 from typing import Any
@@ -287,6 +288,12 @@ def _lock_ids(plan: hkls_apply.Plan) -> set[str]:
         for c in [rule.trigger, *rule.conditions]
         if c["accessory"] == "Front Door" and c["accessory_id"].startswith("L-")
     }
+
+
+def test_builder_puts_the_homeclaw_id_on_every_lock_reference() -> None:
+    """The integration's list carries the id exactly where with_homeclaw_id puts it."""
+    spec = dataclasses.replace(lock_spec(adopted=False), homeclaw_id="L-FRONT")
+    assert wanted(spec) == with_homeclaw_id(wanted(lock_spec(adopted=False)), "L-FRONT")
 
 
 def test_plan_finds_the_lock_by_homeclaw_id() -> None:

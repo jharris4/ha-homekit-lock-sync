@@ -4,8 +4,8 @@ The file is meant to be attached to a public issue, so nothing in it may name or
 anything in a home. Locks are "lock 1", "lock 2", in the order they were added. No lock
 or room name, Apple name or entity id is written, since entity ids are made from the
 names; an entity is described by its role and, for an adopted helper, its domain. The
-HomeKit device ids, the zeroconf instance names and the addresses are redacted, leaving
-only whether each is known and what kind of address it is.
+HomeKit device ids, the HomeClaw ids, the zeroconf instance names and the addresses are
+redacted, leaving only whether each is known and what kind of address it is.
 """
 
 from __future__ import annotations
@@ -17,15 +17,15 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
-from .apple_locks import async_get_apple_locks
+from .apple_locks import AppleLock, async_get_apple_locks
 from .command_key import CommandKey
-from .const import CONF_APPLE_NAME, CONF_DEVICE_ID, SUBENTRY_LOCK, RequestKind
+from .const import CONF_APPLE_NAME, CONF_DEVICE_ID, CONF_HOMECLAW_ID, SUBENTRY_LOCK, RequestKind
 from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub, brightness_to_pct
 from .points import AdoptedPoint, OwnPoint, Point
 from .reachability import LockReach
 from .synced_lock import SyncedLock
 
-TO_REDACT = {"device_id", "instance", "address", "room"}
+TO_REDACT = {"device_id", "homeclaw_id", "instance", "address", "room"}
 
 _UNIQUE_LOCAL = ipaddress.IPv6Network("fc00::/7")
 
@@ -51,15 +51,24 @@ async def async_get_config_entry_diagnostics(
             return "ignoring case"
         return "no"
 
-    def added_as(apple_name: str) -> str | None:
-        return next(
-            (
-                labels[subentry_id]
-                for subentry_id, subentry in subentries.items()
-                if subentry.data.get(CONF_APPLE_NAME, "").casefold() == apple_name.casefold()
-            ),
-            None,
+    def added_as(apple_lock: AppleLock) -> str | None:
+        """The lock that stores this one's HomeClaw id; else the one without an id that
+        has its Apple name."""
+        by_id = (
+            labels[subentry_id]
+            for subentry_id, subentry in subentries.items()
+            if subentry.data.get(CONF_HOMECLAW_ID) == apple_lock.id
         )
+        by_name = (
+            labels[subentry_id]
+            for subentry_id, subentry in subentries.items()
+            if not subentry.data.get(CONF_HOMECLAW_ID)
+            and subentry.data.get(CONF_APPLE_NAME, "").casefold() == apple_lock.name.casefold()
+        )
+        return next(by_id, None) or next(by_name, None)
+
+    def id_in_apple_list(homeclaw_id: str | None) -> bool | None:
+        return None if homeclaw_id is None else apple_locks.by_id(homeclaw_id) is not None
 
     hub: Hub | None = entry.runtime_data if entry.state is ConfigEntryState.LOADED else None
     data: dict[str, Any] = {
@@ -73,6 +82,10 @@ async def async_get_config_entry_diagnostics(
                 "lock": labels[subentry_id],
                 "subentry_id": subentry_id,
                 "apple_name_in_apple_list": in_apple_list(subentry.data.get(CONF_APPLE_NAME, "")),
+                "homeclaw_id": subentry.data.get(CONF_HOMECLAW_ID),
+                "homeclaw_id_in_apple_list": id_in_apple_list(
+                    subentry.data.get(CONF_HOMECLAW_ID)
+                ),
                 "device_id": subentry.data.get(CONF_DEVICE_ID),
                 **(_lock(hub.locks[subentry_id]) if hub and subentry_id in hub.locks else {}),
             }
@@ -82,7 +95,7 @@ async def async_get_config_entry_diagnostics(
             "updated": apple_locks.updated,
             "locks": [
                 {
-                    "added_as": added_as(lock.name),
+                    "added_as": added_as(lock),
                     "room": lock.room,
                     "model": lock.model,
                     "device_id": lock.device_id,

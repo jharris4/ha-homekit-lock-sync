@@ -91,6 +91,10 @@ class AppleLocks:
         found = [lock for lock in self.locks if lock.name == name]
         return found[0] if len(found) == 1 else None
 
+    def by_id(self, lock_id: str | None) -> AppleLock | None:
+        """The lock with this HomeClaw id, if the list has it."""
+        return next((lock for lock in self.locks if lock.id == lock_id), None)
+
     async def async_remove(self) -> None:
         self.locks = []
         self.updated = None

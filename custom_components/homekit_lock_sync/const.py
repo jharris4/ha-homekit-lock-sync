@@ -26,6 +26,9 @@ CONF_UNLOCK_ENTITY: Final = "unlock_entity"
 # The HomeKit device id of the lock's `_hap._udp` record, for the reachability check;
 # absent when the lock has no check.
 CONF_DEVICE_ID: Final = "device_id"
+# The lock's accessory id in HomeClaw on the Mac, as the Mac script sent it, so the
+# script finds the lock by id rather than by name; absent when not known.
+CONF_HOMECLAW_ID: Final = "homeclaw_id"
 
 # Options of the main entry.
 CONF_STATE_INTERVAL: Final = "state_interval"  # minutes
