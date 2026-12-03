@@ -17,9 +17,11 @@ and it acts on them by id. Whether a rule is enabled is never changed.
 By default it is a dry run: it prints the plan and checks every command it would run with
 HomeClaw's own --dry-run, so nothing in Apple Home changes. --apply makes the changes.
 Scenes and rules with the prefix that are no longer wanted are listed, and only deleted
-with --apply --delete. After applying it reads everything again and checks that each
-wanted scene and rule exists once with the wanted content and that everything without
-the prefix is unchanged.
+with --apply --delete. --remove-all wants nothing, so it lists every scene and rule with
+the prefix, and with --apply --delete deletes them all; it needs no Home Assistant, for
+uninstalling. After applying it reads everything again and checks that each wanted scene
+and rule exists once with the wanted content, that each one deleted is gone, and that
+everything without the prefix is unchanged.
 
 Every run that reads from Home Assistant first sends it the locks in Apple Home, so
 "Add lock" can offer them (`homekit_lock_sync.set_apple_locks`). That writes only Home
@@ -56,6 +58,9 @@ import urllib.request
 DEFAULT_CLI = "/Applications/HomeClaw.app/Contents/MacOS/homeclaw-cli"
 SERVICE_PATH = "/api/services/homekit_lock_sync/apple_rules?return_response"
 SET_LOCKS_PATH = "/api/services/homekit_lock_sync/set_apple_locks"
+# The integration's prefix (APPLE_PREFIX in its const.py), for --remove-all, which asks
+# Home Assistant for nothing.
+APPLE_PREFIX = "zz HKLS"
 # Apple's HomeKit store on a Mac that is a member of the home. Read only to copy it; only
 # the copy is opened as a database.
 DEFAULT_HOMEKIT_STORE = "~/Library/HomeKit/core.sqlite"
@@ -1196,13 +1201,21 @@ def check_after(
     wanted: dict[str, Any],
     before: dict[str, Any],
     serial_of: SerialLookup | None = None,
+    deleted: tuple[tuple[str, dict[str, str]], ...] = (),
 ) -> tuple[list[str], list[str]]:
-    """Each wanted scene and rule exists once with the wanted content, and nothing
-    without the prefix changed. Returns the problems and the warnings (what could not
-    be checked)."""
+    """Each wanted scene and rule exists once with the wanted content, each one deleted
+    (kind and item) is gone by id, and nothing without the prefix changed. When nothing
+    is wanted, nothing with the prefix may be left. Returns the problems and the warnings
+    (what could not be checked)."""
     prefix = wanted["prefix"]
     scenes, automations = hc.scenes(), hc.automations()
     problems = []
+    ids = {"scene": {s["id"] for s in scenes}, "rule": {a["id"] for a in automations}}
+    problems.extend(
+        f'{kind} "{item["name"]}" ({item["id"]}) was deleted but is still there'
+        for kind, item in deleted
+        if item["id"] in ids[kind]
+    )
     for kind, wanted_items, have in (
         ("scene", wanted["scenes"], scenes),
         ("rule", wanted["rules"], automations),
@@ -1232,6 +1245,14 @@ def check_after(
     problems.extend(
         f'rule "{rewire.name}" is not linked to the wanted scene' for rewire in again.rewires
     )
+    if not wanted["scenes"] and not wanted["rules"]:
+        deleted_ids = {item["id"] for _, item in deleted}
+        problems.extend(
+            f'{kind} "{item["name"]}" ({item["id"]}) starts with "{prefix} " and is still there'
+            for kind, items in (("scene", again.delete_scenes), ("rule", again.delete_rules))
+            for item in items
+            if item["id"] not in deleted_ids
+        )
     after = snapshot_others(prefix, scenes, automations)
     for key in ("scenes", "automations"):
         if after[key] != before[key]:
@@ -1254,7 +1275,10 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
             out(f"  {describe_lock(lock)}")
         out(json.dumps({"locks": locks}, indent=2))
         return 0
-    if args.wanted:
+    if args.remove_all:
+        # Wants nothing, so everything with the prefix is no longer wanted.
+        wanted = {"prefix": APPLE_PREFIX, "scenes": [], "rules": []}
+    elif args.wanted:
         try:
             wanted = json.loads(Path(args.wanted).read_text())
         except (OSError, ValueError) as err:
@@ -1299,25 +1323,34 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
     out(format_plan(plan))
     if plan.errors:
         return 2
-
-    checked = validate(hc, plan)
-    if checked.failures:
-        out("HomeClaw refused these in its dry run (nothing changed):")
-        for failure in checked.failures:
-            out(f"  ! {failure}")
-        return 2
-    line = (
-        f"HomeClaw accepted all {checked.creates} creates and {checked.changes} changes "
-        "in its dry run."
-    )
-    if checked.unchecked:
-        line += (
-            f" {checked.unchecked} scene links to scenes this run creates are checked only "
-            "when they are made."
-        )
-    out(line)
-
     unwanted = bool(plan.delete_rules or plan.delete_scenes)
+    if args.remove_all:
+        if not unwanted:
+            out(f'Nothing to delete: no scene or rule starts with "{plan.prefix} ".')
+            return 0
+        if not args.apply:
+            out("Dry run: nothing changed. Run again with --remove-all --apply --delete to delete them.")
+            return 0
+
+    # --remove-all only deletes, and validate() checks creates and changes only.
+    if not args.remove_all:
+        checked = validate(hc, plan)
+        if checked.failures:
+            out("HomeClaw refused these in its dry run (nothing changed):")
+            for failure in checked.failures:
+                out(f"  ! {failure}")
+            return 2
+        line = (
+            f"HomeClaw accepted all {checked.creates} creates and {checked.changes} changes "
+            "in its dry run."
+        )
+        if checked.unchecked:
+            line += (
+                f" {checked.unchecked} scene links to scenes this run creates are checked "
+                "only when they are made."
+            )
+        out(line)
+
     if not args.apply:
         also = (
             ", and with --apply --delete to also remove what is no longer wanted"
@@ -1333,7 +1366,13 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
 
     before = snapshot_others(plan.prefix, scenes, automations)
     apply(hc, plan, args.delete, out)
-    problems, warnings = check_after(hc, wanted, before, serial_of)
+    deleted = (
+        tuple(("rule", item) for item in plan.delete_rules)
+        + tuple(("scene", item) for item in plan.delete_scenes)
+        if args.delete
+        else ()
+    )
+    problems, warnings = check_after(hc, wanted, before, serial_of, deleted)
     if warnings:
         out("Check after applying, warnings:")
         for warning in warnings:
@@ -1349,9 +1388,20 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
         if warnings
         else ""
     )
+    if args.remove_all:
+        out(
+            f'Checked: no scene or rule starting with "{plan.prefix} " is left; '
+            "nothing without the prefix changed."
+        )
+        return 0
+    gone = (
+        f" the {len(deleted)} deleted {'is' if len(deleted) == 1 else 'are'} gone;"
+        if deleted
+        else ""
+    )
     out(
-        f"Checked: every wanted scene and rule exists once with the wanted content{except_}; "
-        "nothing without the prefix changed."
+        f"Checked: every wanted scene and rule exists once with the wanted content{except_};"
+        f"{gone} nothing without the prefix changed."
     )
     if unwanted and not args.delete:
         left = [
@@ -1401,6 +1451,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="with --apply, also delete prefixed scenes and rules no longer wanted",
     )
+    parser.add_argument(
+        "--remove-all",
+        action="store_true",
+        help=f'want nothing: list every scene and rule starting with "{APPLE_PREFIX} ", and '
+        "with --apply --delete delete them, for uninstalling (needs no Home Assistant)",
+    )
     args = parser.parse_args(argv)
     if args.delete and not args.apply:
         parser.error("--delete needs --apply")
@@ -1408,6 +1464,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--locks-only takes neither --wanted nor --apply")
     if args.show_locks and (args.wanted or args.apply or args.locks_only):
         parser.error("--show-locks takes neither --wanted, --apply nor --locks-only")
+    if args.remove_all and (args.wanted or args.locks_only or args.show_locks):
+        parser.error("--remove-all takes neither --wanted, --locks-only nor --show-locks")
     return args
 
 

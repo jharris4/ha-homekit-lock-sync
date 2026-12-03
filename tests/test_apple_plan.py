@@ -445,6 +445,8 @@ class FakeHomeClaw:
         self.read_live: set[str] = set()
         # Accept updates without making them, to test the check afterwards.
         self.ignore_updates = False
+        # Ids whose delete is accepted but not made, to test the check afterwards.
+        self.ignore_deletes: set[str] = set()
         self.homes = [
             {"id": "HC-HOME", "name": "Test Home", "is_primary": True, "is_selected": True},
             {"id": "HC-OTHER", "name": "Other Home", "is_primary": False, "is_selected": False},
@@ -595,10 +597,12 @@ class FakeHomeClaw:
             if not dry and not self.ignore_updates:
                 automation["action_sets"] = after
         elif args[:2] == ["automations", "delete"]:
-            self.automations = [a for a in self.automations if a["id"] != args[2]]
+            if args[2] not in self.ignore_deletes:
+                self.automations = [a for a in self.automations if a["id"] != args[2]]
             out = {"deleted": args[2]}
         elif args[0] == "delete-scene":
-            self.scenes = [s for s in self.scenes if s["id"] != args[1]]
+            if args[1] not in self.ignore_deletes:
+                self.scenes = [s for s in self.scenes if s["id"] != args[1]]
             out = {"deleted": args[1]}
         else:
             raise AssertionError(f"unexpected command {args}")
@@ -632,6 +636,7 @@ def _args(
         delete=delete,
         locks_only=False,
         show_locks=False,
+        remove_all=False,
         homekit_store=NO_STORE,
     )
 
@@ -741,6 +746,21 @@ def test_delete_only_with_delete(tmp_path) -> None:
     assert ["delete-scene", "SC-OLD"] in fake.commands
     assert "AU-OTHER" in {a["id"] for a in fake.automations}
     assert not any(line.startswith("Left in place") for line in lines)
+    assert lines[-1] == (
+        "Checked: every wanted scene and rule exists once with the wanted content; "
+        "the 2 deleted are gone; nothing without the prefix changed."
+    )
+
+
+def test_check_after_finds_a_delete_not_made(tmp_path) -> None:
+    old = {"id": "AU-OLD", "name": "zz HKLS Old Door locked", "enabled": True}
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE, old])
+    fake.ignore_deletes = {"AU-OLD"}
+    lines: list[str] = []
+    args = _args(tmp_path, apply=True, delete=True)
+    assert hkls_apply.run(args, HomeClaw(CLI, runner=fake), lines.append) == 1
+    assert '  ! rule "zz HKLS Old Door locked" (AU-OLD) was deleted but is still there' in lines
+    assert not any(line.startswith("Checked:") for line in lines)
 
 
 def test_dry_run_names_delete_only_when_something_is_unwanted(tmp_path) -> None:
@@ -796,6 +816,124 @@ def test_delete_needs_apply() -> None:
         hkls_apply.parse_args(["--wanted", "x.json", "--delete"])
 
 
+# --- --remove-all --------------------------------------------------------------------------
+
+OURS_SCENES = [
+    {"id": "SC-A", "name": "zz HKLS locked", "action_count": 1},
+    {"id": "SC-B", "name": "zz HKLS Old Door lock", "action_count": 1},
+]
+OURS_RULES = [{"id": "AU-A", "name": "zz HKLS Old Door locked", "enabled": True}]
+
+
+def _uninstall_home() -> FakeHomeClaw:
+    return FakeHomeClaw([OTHER_SCENE, *OURS_SCENES], [OTHER_RULE, LOOKALIKE, *OURS_RULES])
+
+
+def _no_home_assistant(monkeypatch) -> None:
+    """Home Assistant's URL set in the environment, no token, and no network."""
+
+    def no_network(*_: Any, **__: Any):
+        raise AssertionError("Home Assistant may not be contacted")
+
+    monkeypatch.setattr(hkls_apply.urllib.request, "urlopen", no_network)
+    monkeypatch.setenv("HKLS_HA_URL", "http://ha.test:8123/")
+    monkeypatch.delenv("HKLS_HA_TOKEN", raising=False)
+
+
+def test_remove_all_prefix_is_the_integrations() -> None:
+    from custom_components.homekit_lock_sync.const import APPLE_PREFIX
+
+    assert hkls_apply.APPLE_PREFIX == APPLE_PREFIX
+
+
+def test_remove_all_dry_run_lists_everything_ours(monkeypatch, capsys) -> None:
+    _no_home_assistant(monkeypatch)
+    fake = _uninstall_home()
+    code, out, _ = _main(monkeypatch, capsys, ["--remove-all"], fake)
+    assert code == 0
+    lines = out.splitlines()
+    assert "Scenes: 0 to create, 0 to change, 0 unchanged, 2 no longer wanted" in lines
+    assert "Rules: 0 to create, 0 to change, 0 unchanged, 1 no longer wanted" in lines
+    assert "  - zz HKLS locked (SC-A)" in lines
+    assert "  - zz HKLS Old Door locked (AU-A)" in lines
+    assert not any("LOOK" in line or "OTHER" in line for line in lines)
+    assert lines[-1] == (
+        "Dry run: nothing changed. Run again with --remove-all --apply --delete to delete them."
+    )
+    assert fake.writes() == []
+    # No locks are read to be sent.
+    assert ["list", "--category", "lock"] not in fake.commands
+
+
+def test_remove_all_deletes_only_with_delete(monkeypatch, capsys) -> None:
+    _no_home_assistant(monkeypatch)
+    fake = _uninstall_home()
+    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply"], fake)
+    assert code == 0
+    assert out.splitlines()[-1] == (
+        "Nothing to change. Add --delete to remove what is no longer wanted."
+    )
+    assert fake.writes() == []
+
+    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply", "--delete"], fake)
+    assert code == 0
+    # Rules first, then scenes, each by name; only ours.
+    assert fake.writes() == [
+        ["automations", "delete", "AU-A"],
+        ["delete-scene", "SC-B"],
+        ["delete-scene", "SC-A"],
+    ]
+    assert [s["id"] for s in fake.scenes] == ["SC-OTHER"]
+    assert [a["id"] for a in fake.automations] == ["AU-OTHER", "AU-LOOK"]
+    assert out.splitlines()[-1] == (
+        'Checked: no scene or rule starting with "zz HKLS " is left; '
+        "nothing without the prefix changed."
+    )
+
+    code, out, _ = _main(monkeypatch, capsys, ["--remove-all"], fake)
+    assert code == 0
+    assert out.splitlines()[-1] == 'Nothing to delete: no scene or rule starts with "zz HKLS ".'
+
+
+def test_remove_all_check_finds_what_is_left(monkeypatch, capsys) -> None:
+    _no_home_assistant(monkeypatch)
+    fake = _uninstall_home()
+    fake.ignore_deletes = {"SC-B"}
+    code, out, _ = _main(monkeypatch, capsys, ["--remove-all", "--apply", "--delete"], fake)
+    assert code == 1
+    assert '  ! scene "zz HKLS Old Door lock" (SC-B) was deleted but is still there' in out
+    assert "Checked:" not in out
+
+    # One that turns up during the run, not in the plan.
+    fake = _uninstall_home()
+
+    def runner(command: list[str], **kwargs: Any):
+        result = fake(command, **kwargs)
+        if command[1:3] == ["automations", "delete"]:
+            fake.scenes.append({"id": "SC-LATE", "name": "zz HKLS late", "action_count": 1})
+        return result
+
+    monkeypatch.setattr(hkls_apply, "HomeClaw", lambda cli, home: HomeClaw(CLI, home, runner=runner))
+    code = hkls_apply.main(["--remove-all", "--apply", "--delete", "--homekit-store", NO_STORE])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert '  ! scene "zz HKLS late" (SC-LATE) starts with "zz HKLS " and is still there' in out
+
+
+def test_remove_all_takes_no_other_source() -> None:
+    import pytest
+
+    for argv in (
+        ["--remove-all", "--wanted", "x.json"],
+        ["--remove-all", "--locks-only"],
+        ["--remove-all", "--show-locks"],
+        ["--remove-all", "--delete"],
+    ):
+        with pytest.raises(SystemExit):
+            hkls_apply.parse_args(argv)
+    assert hkls_apply.parse_args(["--remove-all", "--apply", "--delete"]).remove_all
+
+
 # --- Sending the locks to Home Assistant -------------------------------------------------
 
 
@@ -845,7 +983,7 @@ def _ha_args(**kwargs: Any) -> argparse.Namespace:
     defaults = {
         "wanted": None, "ha_url": "http://ha.test:8123/", "token_file": None,
         "apply": False, "delete": False, "locks_only": False, "show_locks": False,
-        "homekit_store": NO_STORE,
+        "remove_all": False, "homekit_store": NO_STORE,
     }
     return argparse.Namespace(**{**defaults, **kwargs})
 

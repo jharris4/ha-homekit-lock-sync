@@ -152,6 +152,34 @@ Changing a lock's name in Apple Home, or the helpers it adopts, in its "Reconfig
 
 A lock added before the reachability check existed gets it through its "Reconfigure" step: run the script once (step 5) so the device ids are sent, then reconfigure the lock and confirm the preselected lock on the Thread network. Each change reloads the entry.
 
+## Removing a lock
+
+1. In Home Assistant, delete the lock on HomeKit Lock Sync's page under Settings → Devices & services. Its entities go with it. Existing helpers it adopted are left as they are.
+2. On the Mac, run the script's dry run: it lists the lock's scenes and rules as no longer wanted. Then delete them:
+
+   ```sh
+   python3 apple/hkls_apply.py --apply --delete
+   ```
+
+   Do this soon: until then the scenes `zz HKLS <lock> lock` and `… unlock` still lock and unlock the door when run.
+3. Restart Home Assistant (or reload the bridge), so HomeKit Bridge drops the lock's accessories from Apple Home. With a bridge set up in the UI, also take the lock's `switch.hkls_…` and `light.hkls_…` entities out of its options.
+
+## Uninstalling
+
+Remove the Apple side first, while you still have the script at hand.
+
+1. On the Mac, delete every `zz HKLS` scene and rule. This needs no Home Assistant and no token:
+
+   ```sh
+   python3 apple/hkls_apply.py --remove-all                    # lists what it would delete
+   python3 apple/hkls_apply.py --remove-all --apply --delete   # deletes it
+   ```
+
+2. In Home Assistant, delete HomeKit Lock Sync on its page under Settings → Devices & services. Its entities go with it; adopted helpers are left as they are.
+3. Take `switch.hkls_*` and `light.hkls_*` out of the bridge's filter (or the entities out of a UI bridge's options), and restart Home Assistant. The accessories leave Apple Home.
+4. Uninstall it from its page in the Marketplace, then restart Home Assistant. Do step 2 first: deleting the entry also deletes what the integration keeps in Home Assistant's storage, and that takes its code. Installed by hand: delete `custom_components/homekit_lock_sync/` and restart.
+5. Delete the long-lived access token in your Home Assistant profile under Security. On the Mac, delete the script's folder, and HomeClaw if nothing else uses it.
+
 ## Security
 
 This integration adds ways to lock and unlock a door that Apple Home does not have on its own. Know them before you install it.
