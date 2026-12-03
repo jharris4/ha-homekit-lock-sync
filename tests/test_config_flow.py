@@ -535,6 +535,130 @@ async def test_reconfigure_keeps_an_id_not_seen_now(
     assert _suggested(result)["device_id"] == GATE_ID
 
 
+async def test_add_lock_offers_the_sent_id_not_another_locks_record(
+    hass: HomeAssistant, hap_cache: HapCache
+) -> None:
+    """Front Door has the only record seen. Side Gate, of the same model, gets the
+    device id the Mac script sent, offered as not seen now, and not Front Door's."""
+    hap_cache.add("Encode Plus", FRONT_ID, model="Lock 1")
+    entry = await setup_entry(hass, lock_subentry("Front Door", device_id=FRONT_ID))
+    await _set_apple_locks(
+        hass, [{"id": "ID-GATE", "name": "Side Gate", "model": "Lock 1", "device_id": GATE_ID}]
+    )
+    result = await _to_reachability(hass, entry.entry_id, "ID-GATE", "Side Gate", "Side Gate")
+    assert _choices(result) == [
+        (GATE_ID, f"{GATE_ID} · not seen now"),
+        ("none", "No reachability check"),
+    ]
+    assert _suggested(result) == {"device_id": GATE_ID}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"device_id": GATE_ID}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert sorted(s.data["device_id"] for s in entry.subentries.values()) == [
+        FRONT_ID,
+        GATE_ID,
+    ]
+
+
+async def test_add_lock_model_among_free_records(
+    hass: HomeAssistant, hap_cache: HapCache
+) -> None:
+    """The model match counts only the records no other lock uses (compared ignoring
+    case); a sent device id another lock has chooses nothing."""
+    _records(hap_cache)
+    entry = await setup_entry(hass, lock_subentry("Front Door", device_id=FRONT_ID.lower()))
+    free = [
+        (GARAGE_ID, f"Encode Plus 1 · Lock 2 · {GARAGE_ID}"),
+        (GATE_ID, f"Encode Plus 2 · Lock 1 · {GATE_ID}"),
+        ("none", "No reachability check"),
+    ]
+    await _set_apple_locks(hass, [{"id": "ID-GATE", "name": "Side Gate", "model": "Lock 1"}])
+    result = await _to_reachability(hass, entry.entry_id, "ID-GATE", "Side Gate", "Side Gate")
+    assert _choices(result) == free
+    assert _suggested(result) == {"device_id": GATE_ID}
+
+    await _set_apple_locks(
+        hass, [{"id": "ID-GATE", "name": "Side Gate", "model": "Lock 1", "device_id": FRONT_ID}]
+    )
+    result = await _to_reachability(hass, entry.entry_id, "ID-GATE", "Side Gate", "Side Gate")
+    assert _choices(result) == free
+    assert _suggested(result) == {}
+
+
+async def test_add_lock_refuses_a_record_taken_meanwhile(
+    hass: HomeAssistant, hap_cache: HapCache
+) -> None:
+    """A record another lock took while the form was open is refused on submit."""
+    _records(hap_cache)
+    entry = await setup_entry(hass)
+    first = await _to_reachability(hass, entry.entry_id, None, "Side Gate", "Side Gate")
+    second = await _to_reachability(hass, entry.entry_id, None, "Garage Door", "Garage Door")
+    await hass.config_entries.subentries.async_configure(second["flow_id"], {"device_id": GATE_ID})
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.subentries.async_configure(
+        first["flow_id"], {"device_id": GATE_ID}
+    )
+    assert result["errors"] == {"device_id": "device_id_taken"}
+    assert result["description_placeholders"]["other"] == "Garage Door"
+    assert GATE_ID not in [value for value, _ in _choices(result)]
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"device_id": FRONT_ID}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_reconfigure_leaves_out_another_locks_record(
+    hass: HomeAssistant, hap_cache: HapCache
+) -> None:
+    """A lock without a stored id is not offered another lock's record, and the model
+    match counts only the records no other lock uses."""
+    hap_cache.add("Encode Plus", FRONT_ID, model="Lock 1")
+    entry = await setup_entry(
+        hass, lock_subentry("Front Door", device_id=FRONT_ID), lock_subentry("Side Gate")
+    )
+    await _set_apple_locks(hass, [{"id": "ID-GATE", "name": "Side Gate", "model": "Lock 1"}])
+    gate = next(i for i, s in entry.subentries.items() if s.title == "Side Gate")
+    result = await _reconfigure(hass, entry, gate)
+    assert _choices(result) == [("none", "No reachability check")]
+    assert _suggested(result)["device_id"] == "none"
+
+    hap_cache.add("Encode Plus 2", GATE_ID, model="Lock 1")
+    result = await _reconfigure(hass, entry, gate)
+    assert [value for value, _ in _choices(result)] == [GATE_ID, "none"]
+    assert _suggested(result)["device_id"] == GATE_ID
+
+
+async def test_reconfigure_refuses_another_locks_record(
+    hass: HomeAssistant, hap_cache: HapCache
+) -> None:
+    """Two locks that already store the same id: each still sees its own record, and
+    keeping it is refused until one of them takes another."""
+    _records(hap_cache)
+    entry = await setup_entry(
+        hass,
+        lock_subentry("Front Door", device_id=FRONT_ID),
+        lock_subentry("Side Gate", device_id=FRONT_ID),
+    )
+    gate = next(i for i, s in entry.subentries.items() if s.title == "Side Gate")
+    result = await _reconfigure(hass, entry, gate)
+    assert [value for value, _ in _choices(result)] == [FRONT_ID, GARAGE_ID, GATE_ID, "none"]
+    assert _suggested(result)["device_id"] == FRONT_ID
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_name": "Side Gate", "device_id": FRONT_ID}
+    )
+    assert result["errors"] == {"device_id": "device_id_taken"}
+    assert result["description_placeholders"]["other"] == "Front Door"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_name": "Side Gate", "device_id": GATE_ID}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.subentries[gate].data["device_id"] == GATE_ID
+
+
 async def test_set_apple_locks_model_and_device_id(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:

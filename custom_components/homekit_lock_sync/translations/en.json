@@ -46,6 +46,7 @@
       },
       "error": {
         "already_configured": "A lock with this name already exists.",
+        "device_id_taken": "Another lock, {other}, already uses this record.",
         "invalid_name": "The name must contain letters or digits.",
         "own_entity": "This is one of HomeKit Lock Sync's own switches.",
         "same_entity": "The same entity is chosen twice."
@@ -71,7 +72,7 @@
         },
         "reachability": {
           "title": "Reachability check",
-          "description": "Which lock on the Thread network is {name}? HomeKit Lock Sync pings it to see whether it is reachable; Apple Home answers state requests from the state it holds even for a lock that has gone silent. The list shows the door locks Home Assistant sees, as name · model · device id. A lock found in Apple Home by the Mac script is chosen for you when its device id or its model is unique.",
+          "description": "Which lock on the Thread network is {name}? HomeKit Lock Sync pings it to see whether it is reachable; Apple Home answers state requests from the state it holds even for a lock that has gone silent. The list shows the door locks Home Assistant sees, as name · model · device id. A lock found in Apple Home by the Mac script is chosen for you when its device id or its model is unique. A lock another lock already uses is not listed.",
           "data": {
             "device_id": "Lock on the Thread network"
           }

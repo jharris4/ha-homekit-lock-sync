@@ -165,12 +165,48 @@ def suggested_name(apple_name: str) -> str:
     return " ".join(words)
 
 
+def taken_device_ids(entry: ConfigEntry, own: str | None = None) -> dict[str, str]:
+    """The device ids the other locks store, with the name of the lock that has each.
+    own is the subentry id of the lock being changed, which is not another lock."""
+    return {
+        device_id: sub.data[CONF_NAME]
+        for subentry_id, sub in entry.subentries.items()
+        if subentry_id != own and (device_id := sub.data.get(CONF_DEVICE_ID))
+    }
+
+
+def user_of(device_id: str | None, taken: dict[str, str]) -> str | None:
+    """The name of the other lock that stores this device id, ignoring case; else none."""
+    if not device_id or device_id == NO_CHECK:
+        return None
+    return next(
+        (name for other, name in taken.items() if other.casefold() == device_id.casefold()),
+        None,
+    )
+
+
+def free_records(
+    records: list[HapRecord], taken: dict[str, str], own: str | None = None
+) -> list[HapRecord]:
+    """The records no other lock uses. A lock's own stored device id stays, even when
+    another lock has it too."""
+    return [
+        record
+        for record in records
+        if (own and record.has_id(own)) or not any(record.has_id(other) for other in taken)
+    ]
+
+
 def preselected_device_id(
-    records: list[HapRecord], apple_lock: AppleLock | None, stored: str | None = None
+    records: list[HapRecord],
+    apple_lock: AppleLock | None,
+    stored: str | None = None,
+    taken: dict[str, str] | None = None,
 ) -> str | None:
-    """The record the reachability field starts on: the stored device id; else the
-    Apple lock's device id, if a record has it; else the only record of the Apple
-    lock's model; else none, and the user chooses."""
+    """The record the reachability field starts on, from records no other lock uses:
+    the stored device id; else the Apple lock's device id, if a record has it; else the
+    only record of the Apple lock's model; else none, and the user chooses. An Apple
+    lock's device id that another lock has chooses nothing."""
     if stored:
         for record in records:
             if record.has_id(stored):
@@ -179,6 +215,8 @@ def preselected_device_id(
     if apple_lock is None:
         return None
     if apple_lock.device_id:
+        if user_of(apple_lock.device_id, taken or {}):
+            return None
         for record in records:
             if record.has_id(apple_lock.device_id):
                 return record.device_id
@@ -190,8 +228,8 @@ def preselected_device_id(
 
 
 def reachability_selector(records: list[HapRecord], stored: str | None = None) -> SelectSelector:
-    """The door locks' records Home Assistant sees, a stored device id not seen now, and
-    "No reachability check"."""
+    """The door locks' records Home Assistant sees, a stored device id (or in "Add
+    lock" the one the Mac script sent) not seen now, and "No reachability check"."""
     options = [SelectOptionDict(value=record.device_id, label=record.label) for record in records]
     if stored and not any(record.has_id(stored) for record in records):
         options.append(SelectOptionDict(value=stored, label=f"{stored} · not seen now"))
@@ -319,27 +357,44 @@ class LockSubentryFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Which `_hap._udp` record is this lock, for the reachability check."""
+        taken = taken_device_ids(self._get_entry())
+        errors: dict[str, str] = {}
+        other = ""
         if user_input is not None:
-            data = _with_device_id(self._data, user_input.get(CONF_DEVICE_ID))
-            return self.async_create_entry(
-                title=data[CONF_NAME], data=data, unique_id=data[CONF_KEY]
-            )
+            choice = user_input.get(CONF_DEVICE_ID)
+            if other := user_of(choice, taken) or "":
+                errors[CONF_DEVICE_ID] = "device_id_taken"
+            else:
+                data = _with_device_id(self._data, choice)
+                return self.async_create_entry(
+                    title=data[CONF_NAME], data=data, unique_id=data[CONF_KEY]
+                )
 
-        records = await async_lock_records(self.hass)
+        records = free_records(await async_lock_records(self.hass), taken)
         apple_lock = self._apple_lock
         if apple_lock is None:
             # Entered by hand: the Apple list may still know the lock by its name.
             apple_lock = (await async_get_apple_locks(self.hass)).by_name(
                 self._data[CONF_APPLE_NAME]
             )
-        preselected = preselected_device_id(records, apple_lock) if records else NO_CHECK
-        schema = vol.Schema({vol.Required(CONF_DEVICE_ID): reachability_selector(records)})
+        # The device id the Mac script sent is offered even when no record has it now,
+        # unless another lock has it.
+        sent = apple_lock.device_id if apple_lock is not None else None
+        if user_of(sent, taken):
+            sent = None
+        preselected = preselected_device_id(records, apple_lock, sent, taken)
+        if preselected is None and not records and not sent:
+            preselected = NO_CHECK
+        schema = vol.Schema(
+            {vol.Required(CONF_DEVICE_ID): reachability_selector(records, sent)}
+        )
         return self.async_show_form(
             step_id="reachability",
             data_schema=self.add_suggested_values_to_schema(
                 schema, {CONF_DEVICE_ID: preselected} if preselected else {}
             ),
-            description_placeholders={"name": self._data[CONF_NAME]},
+            errors=errors,
+            description_placeholders={"name": self._data[CONF_NAME], "other": other},
         )
 
     async def async_step_reconfigure(
@@ -348,9 +403,13 @@ class LockSubentryFlow(ConfigSubentryFlow):
         """Change the Apple name or the adopted entities. The name stays, because the
         entity ids and the Apple-facing accessories are made from it."""
         subentry = self._get_reconfigure_subentry()
+        taken = taken_device_ids(self._get_entry(), subentry.subentry_id)
         errors: dict[str, str] = {}
+        other = ""
         if user_input is not None:
             errors = _adopted_errors(user_input)
+            if other := user_of(user_input.get(CONF_DEVICE_ID), taken) or "":
+                errors[CONF_DEVICE_ID] = "device_id_taken"
             if not errors:
                 data = {
                     CONF_NAME: subentry.data[CONF_NAME],
@@ -362,11 +421,11 @@ class LockSubentryFlow(ConfigSubentryFlow):
                 return self.async_update_and_abort(self._get_entry(), subentry, data=data)
 
         stored = subentry.data.get(CONF_DEVICE_ID)
-        records = await async_lock_records(self.hass)
+        records = free_records(await async_lock_records(self.hass), taken, stored)
         apple_lock = (await async_get_apple_locks(self.hass)).by_name(
             subentry.data[CONF_APPLE_NAME]
         )
-        preselected = preselected_device_id(records, apple_lock, stored)
+        preselected = preselected_device_id(records, apple_lock, stored, taken)
         if preselected is None and not records:
             preselected = NO_CHECK
         schema = vol.Schema(
@@ -384,4 +443,5 @@ class LockSubentryFlow(ConfigSubentryFlow):
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(schema, user_input or suggested),
             errors=errors,
+            description_placeholders={"other": other},
         )
