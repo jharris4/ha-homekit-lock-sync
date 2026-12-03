@@ -287,6 +287,23 @@ def test_plan_serial_number_missing_or_twice() -> None:
     ]
 
 
+def test_plan_leaves_out_the_bridged_copy_of_the_lock() -> None:
+    """A bridge that includes the lock domain shares the integration's own lock entity
+    back to Apple Home under the lock's name. The lock is never that copy."""
+    copy_ = accessory("L-COPY", "Front Door", "lock", room="Bridge", bridge=HA_BRIDGE)
+    errors: list[str] = []
+    index = hkls_apply.AccessoryIndex([*ACCESSORIES, copy_], Serials())
+    assert index.resolve({"name": "Front Door", "category": "lock"}, errors)["id"] == "L-FRONT"
+    assert errors == []
+    assert make_plan(wanted(), [*ACCESSORIES, copy_], [], [], Serials()).errors == []
+
+    # With only the copy, there is no lock.
+    alone = [a for a in ACCESSORIES if a["id"] != "L-FRONT"] + [copy_]
+    assert make_plan(wanted(), alone, [], [], Serials()).errors == [
+        'no lock accessory named "Front Door"'
+    ]
+
+
 def test_plan_display_name_is_a_fallback() -> None:
     """Without serial numbers: display_name is tried when no name matches."""
     accessories = [dict(a) for a in ACCESSORIES if a["id"] != "LT-CASETA"]

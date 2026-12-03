@@ -244,7 +244,10 @@ class AccessoryIndex:
     Any other reference (the lock itself) is found by Apple Home name and HomeKit
     category. Names are not unique in a home (a lock and a contact sensor can both be
     "Front Door"), so the category is part of the key. A name matches the accessory's
-    `name`; only if nothing matches is `display_name` (room and name) tried.
+    `name`; only if nothing matches is `display_name` (room and name) tried. The lock is
+    never shared by a Home Assistant bridge, so those accessories are left out: a bridge
+    that includes the `lock` domain shares the integration's own lock entity back to
+    Apple Home, under the lock's name.
     """
 
     def __init__(
@@ -262,9 +265,12 @@ class AccessoryIndex:
         return self._serials[accessory_id]
 
     def resolve(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
-        if ref.get("serial_number") and self._serial_of is not None:
-            return self._by_serial(ref, errors)
-        return self._by_name(ref, errors)
+        if ref.get("serial_number"):
+            if self._serial_of is not None:
+                return self._by_serial(ref, errors)
+            return self._by_name(ref, errors, self._accessories)
+        own = [a for a in self._accessories if not from_home_assistant(a)]
+        return self._by_name(ref, errors, own)
 
     def _by_serial(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
         name, category, serial = ref["name"], ref["category"], ref["serial_number"]
@@ -294,12 +300,14 @@ class AccessoryIndex:
             errors.append(message)
         return None
 
-    def _by_name(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
+    def _by_name(
+        self, ref: dict[str, str], errors: list[str], accessories: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
         name, category = ref["name"], ref["category"]
         for key in ("name", "display_name"):
             found = [
                 a
-                for a in self._accessories
+                for a in accessories
                 if a.get(key) == name and a.get("category") == category
             ]
             if len(found) == 1:
