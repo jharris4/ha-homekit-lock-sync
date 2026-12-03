@@ -39,6 +39,16 @@ So the only way across is the one Apple Home already has: accessories that Home 
 4. Check it: `/Applications/HomeClaw.app/Contents/MacOS/homeclaw-cli status` should print `"ready" : true` and at least one home.
 5. Leave HomeClaw's webhook and HTTP server off (the default). Nothing here uses them.
 
+## Getting the Mac script
+
+The Marketplace installs the integration on Home Assistant and nothing on the Mac. The Mac script, `apple/hkls_apply.py`, comes from this repository. Use the version that matches the integration in Home Assistant: the two change together.
+
+1. On the Mac, open the repository's [releases](https://github.com/jharris4/ha-homekit-lock-sync/releases), find the release of the version you installed, and under Assets download "Source code (zip)". Double-click the zip in Finder if your browser has not unzipped it. That gives a folder `ha-homekit-lock-sync-<version>`, for example `ha-homekit-lock-sync-0.2.2`.
+2. In Terminal, go to that folder, for example `cd ~/Downloads/ha-homekit-lock-sync-0.2.2`. The commands below run from there.
+3. Check it: `python3 apple/hkls_apply.py --help` prints the script's options. The script needs only Python's standard library and runs on the Python 3.9 in Apple's command line tools. If they are not installed, macOS offers to install them the first time `python3` runs; accept, then run the command again.
+
+With git instead: `git clone https://github.com/jharris4/ha-homekit-lock-sync.git`, then `git checkout <version>` inside it.
+
 ## Tests
 
 The integration tests run a real Home Assistant core in-process and fail on any logged error. They use the `pytest-homeassistant` package pinned to Home Assistant 2026.11.3, since `pytest-homeassistant-custom-component` had no release for 2026.11 when this was written. No test touches a real home: Apple Home, HomeClaw, zeroconf and the pings are all faked.
@@ -81,7 +91,7 @@ python3.14 -m venv .venv
 2. Do the required HomeKit Bridge step above (for a YAML bridge, now; for a UI bridge, after step 6, once the entities exist).
 3. Restart Home Assistant.
 4. Add HomeKit Lock Sync (Settings → Devices & services).
-5. On the Mac, with HomeClaw installed and running (see above), make a long-lived access token in Home Assistant and send Home Assistant the locks in Apple Home, so "Add lock" can offer them. This reads Apple Home and changes nothing there:
+5. On the Mac, with HomeClaw installed and running and the script downloaded (see above), make a long-lived access token in Home Assistant and send Home Assistant the locks in Apple Home, so "Add lock" can offer them. The token must be made by a user who is an administrator, in your Home Assistant profile under Security. Home Assistant refuses any other user's token for the action the script calls, and the script then stops with "Home Assistant refused the token". Sending the locks reads Apple Home and changes nothing there:
 
    ```sh
    export HKLS_HA_URL=http://homeassistant.local:8123
@@ -140,7 +150,7 @@ Requirements:
    **Updating from 0.1.0:** check your bridge first. The update hides the Apple-facing entities of an existing install, once (step 6). A bridge that includes them by glob or by entity id keeps sharing them. A bridge that shares whole domains stops sharing them at the restart: the accessories leave Apple Home and every lock goes unavailable. Add them to that bridge's filter (see the top of [Setting up](#setting-up)) before you update.
 
    The update also adds one Apple-facing dimmer for each lock that has its own command switches, `light.hkls_<door>_command_key` (see [Security](#security)). The globs cover it; with a bridge set up in the UI, pick it by hand and restart again. Move it to the room of the others.
-2. On the Mac, run the script's dry run, then `--apply` (step 8). An update can change what the Apple side needs, and the script brings existing scenes and rules up to date in place, keeping their ids, as well as creating what is new. A scene updated in place keeps its "Show in Home View" setting.
+2. On the Mac, download the script of the new version (see [Getting the Mac script](#getting-the-mac-script)), then run its dry run, then `--apply` (step 8). An update can change what the Apple side needs, and the script brings existing scenes and rules up to date in place, keeping their ids, as well as creating what is new. A scene updated in place keeps its "Show in Home View" setting.
 
    **Updating from 0.1.0:** this run gives each command rule its key conditions (two rules changed for each lock). Until then locking and unlocking from Home Assistant work as before, and the command switches are not yet protected by the key.
 3. Reload the Home Assistant page with a hard refresh (Cmd-Shift-R or Ctrl-Shift-R), or restart the companion app. The browser keeps the integration's form text from before the update, so until then a new form step shows raw field names (such as `apple_lock`) and no title or description.
