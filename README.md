@@ -204,6 +204,29 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 - **Not known yet:** whether the requests cost lock battery (both intervals are options for that reason), and whether a lock or unlock sent by a rule triggers the Home app's lock notifications when nobody is home.
 - **One lock model tested**: the Schlage Encode Plus. Other HomeKit locks should work, since everything goes through standard HomeKit characteristics, but none has been tried.
 
+## Troubleshooting
+
+Log lines are quoted as Home Assistant writes them; `<name>` is the lock's name in Home Assistant.
+
+- **Every lock unavailable, and the link sensor (`binary_sensor.homekit_lock_sync_link`) off.** The log says "No lock has answered 2 state requests in a row; link down". Apple Home is not answering: HomeKit Bridge does not share the Apple-facing entities (see the box at the top of [Setting up](#setting-up)), the script has not been run with `--apply`, or no home hub is running rules. Check that the accessories are in Apple Home, run the script's dry run (it lists what is missing), and check in the Home app that a home hub is connected.
+- **One lock unavailable, with its reachability sensor off.** The log says "<name>: no reply to a ping in 2 checks in a row; unreachable, so the lock is unavailable". The lock has gone off the Thread network (batteries, range), or, with a single lock, Home Assistant's route into Thread is down (see [Reachability over Thread](#reachability-over-thread)). It comes back at the first reply.
+- **One lock unavailable, with its reachability sensor on or not there.** The log says "<name>: 2 state requests in a row not answered; unavailable". That lock's rules are missing or out of date, usually because the script has not been run since the lock was added or changed. Run the dry run, then `--apply`.
+- **A repair "<name> Lock has never answered a ping".** Home Assistant has no route into the Thread network, or does not see the lock's record. See [Reachability over Thread](#reachability-over-thread), or choose "No reachability check" in the lock's "Reconfigure" step.
+- **A reachability sensor unavailable.** No ping could be sent ("No ping could be sent to …" or "No ICMP socket can be opened …" in the log), no record with the lock's device id has been seen yet, so there is no address to ping, or no lock answered and the route is blamed ("None of the … locks answered a ping; Home Assistant's route to Thread may be down"). See the requirements under [Reachability over Thread](#reachability-over-thread).
+- **Lock or unlock ends with "<name>: lock not confirmed within 20 s; asking for its state"** (or `unlock`). The door did not move, or its report did not come back. Usually the command rule is missing (the script not run since the lock was added or the integration updated), or the lock's key dimmer `light.hkls_<door>_command_key` is not shared (with a bridge set up in the UI, it has to be picked by hand).
+- **The script stops with `no switch accessory with serial number "switch.hkls_…"`** (or `no lightbulb accessory … "light.hkls_…"`). That entity is not shared through HomeKit Bridge, or the bridge has not been restarted since the lock was added.
+- **The script stops with `no lock accessory named "…"`.** The lock's name in Apple Home differs from the one the integration has, for example after a rename in the Home app. Change it in the lock's "Reconfigure" step.
+- **The script stops with "Home Assistant refused the token".** The token is wrong, or its user is not an administrator (step 5).
+- **"Add lock" offers no list, only the form.** The script has not sent the locks, or every lock it sent is added already. Run step 5.
+
+For more detail in the log, add this to `configuration.yaml` (under an existing `logger:` section's `logs:`, if there is one) and restart Home Assistant. `info` adds each missed request and each lock that answers again; `debug` also each request and answer.
+
+```yaml
+logger:
+  logs:
+    custom_components.homekit_lock_sync: debug
+```
+
 ## Development
 
 For changing the integration or the script. Nothing here is needed to use it.
