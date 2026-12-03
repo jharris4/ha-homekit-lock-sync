@@ -1,0 +1,37 @@
+name: Tests
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Tests and ruff (Python 3.14)
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "actions/setup-python@v7"
+        with:
+          python-version: "3.14"
+          cache: "pip"
+          cache-dependency-path: "tests/requirements_test.txt"
+      - run: python -m pip install -r tests/requirements_test.txt
+      - run: ruff check custom_components tests apple
+      - run: python -m pytest tests
+  mac-script:
+    name: Mac script (Python 3.9)
+    # The script runs on macOS's own Python 3.9. setup-python has no 3.9 for
+    # ubuntu-latest (26.04), but has it for 24.04.
+    runs-on: "ubuntu-24.04"
+    steps:
+      - uses: "actions/checkout@v7"
+      - uses: "actions/setup-python@v7"
+        with:
+          python-version: "3.9"
+      - run: python -m pip install -r tests/requirements_script.txt
+      - run: python -m py_compile apple/hkls_apply.py
+      - run: python apple/hkls_apply.py --help > /dev/null
+      # conftest.py imports Home Assistant, which does not run on 3.9.
+      - run: python -m pytest --noconftest tests/test_apple_script.py
