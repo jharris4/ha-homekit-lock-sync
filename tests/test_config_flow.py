@@ -240,7 +240,7 @@ async def test_set_apple_locks_checks_its_input(
 def test_suggested_name() -> None:
     assert suggested_name("Front Door") == "Front Door"
     assert suggested_name("Garage Door Lock") == "Garage Door"
-    assert suggested_name("Back Door lock") == "Back Door"
+    assert suggested_name("Side Gate lock") == "Side Gate"
     assert suggested_name("Lock") == "Lock"
 
 
