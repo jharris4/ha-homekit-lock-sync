@@ -739,9 +739,16 @@ def test_delete_needs_apply() -> None:
 class FakeHomeAssistant:
     """Stands in for urllib.request.urlopen: answers the two actions the script calls."""
 
-    def __init__(self, set_locks_status: int = 200) -> None:
+    def __init__(
+        self,
+        set_locks_status: int = 200,
+        rules_status: int = 200,
+        rules_answer: bytes | None = None,
+    ) -> None:
         self.requests: list[tuple[str, dict[str, str], Any]] = []
         self.set_locks_status = set_locks_status
+        self.rules_status = rules_status
+        self.rules_answer = rules_answer
 
     def __call__(self, request, timeout: float):
         import io
@@ -757,6 +764,13 @@ class FakeHomeAssistant:
                 )
             return io.BytesIO(b"[]")
         assert request.full_url.endswith("/apple_rules?return_response")
+        if self.rules_status != 200:
+            raise urllib.error.HTTPError(
+                request.full_url, self.rules_status, "Error", {},
+                io.BytesIO(f"{self.rules_status}: Bad Request".encode()),
+            )
+        if self.rules_answer is not None:
+            return io.BytesIO(self.rules_answer)
         return io.BytesIO(json.dumps({"service_response": wanted()}).encode())
 
 
@@ -1393,3 +1407,186 @@ def test_show_locks_takes_no_other_mode() -> None:
             hkls_apply.parse_args(argv)
     args = hkls_apply.parse_args(["--show-locks"])
     assert args.show_locks and args.homekit_store == "~/Library/HomeKit/core.sqlite"
+
+
+# --- Ordinary failures: one line each, no traceback -------------------------------------
+
+
+def _main(monkeypatch, capsys, argv: list[str], fake: FakeHomeClaw | None = None):
+    """Run main() with homeclaw-cli replaced by fake (if given); return the exit code,
+    stdout and stderr."""
+    if fake is not None:
+        monkeypatch.setattr(hkls_apply, "HomeClaw", lambda cli, home: HomeClaw(CLI, home, runner=fake))
+    code = hkls_apply.main([*argv, "--homekit-store", NO_STORE])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def _with_ha(monkeypatch, ha: FakeHomeAssistant | Any) -> list[str]:
+    monkeypatch.setattr(hkls_apply.urllib.request, "urlopen", ha)
+    monkeypatch.setenv("HKLS_HA_TOKEN", "secret")
+    return ["--ha-url", "http://ha.test:8123/"]
+
+
+def test_homeclaw_not_found(monkeypatch, capsys, tmp_path) -> None:
+    cli = str(tmp_path / "homeclaw-cli")
+    code, _, err = _main(monkeypatch, capsys, ["--cli", cli, "--wanted", str(_args(tmp_path).wanted)])
+    assert code == 1
+    assert err == (
+        f"error: homeclaw-cli not found at {cli}. Install HomeClaw (see the README), or give "
+        "the path of its homeclaw-cli with --cli.\n"
+    )
+
+
+def test_homeclaw_cannot_be_run(monkeypatch, capsys, tmp_path) -> None:
+    cli = tmp_path / "homeclaw-cli"
+    cli.write_text("#!/bin/sh\necho '[]'\n")  # not executable
+    code, _, err = _main(monkeypatch, capsys, ["--cli", str(cli), "--wanted", str(_args(tmp_path).wanted)])
+    assert code == 1
+    assert err == (
+        f"error: cannot run homeclaw-cli at {cli}: Permission denied. Give the path of "
+        "HomeClaw's homeclaw-cli with --cli.\n"
+    )
+
+
+def test_homeclaw_hangs() -> None:
+    import pytest
+
+    def hang(command: list[str], **kwargs: Any):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    with pytest.raises(hkls_apply.HomeClawError) as err:
+        HomeClaw(CLI, runner=hang).scenes()
+    assert str(err.value) == (
+        'homeclaw-cli did not answer "scenes" within 15 minutes. Check that HomeClaw is '
+        "running and can reach the home, then run again."
+    )
+
+
+def test_homeclaw_prints_no_json() -> None:
+    import pytest
+
+    def chatty(command: list[str], **kwargs: Any):
+        return subprocess.CompletedProcess(command, 0, "HomeClaw is\n  not running\n", "")
+
+    with pytest.raises(hkls_apply.HomeClawError) as err:
+        HomeClaw(CLI, runner=chatty).automations()
+    assert str(err.value) == (
+        'homeclaw-cli automations list did not print JSON: "HomeClaw is not running". '
+        "Check that HomeClaw is running and up to date."
+    )
+
+
+def test_wanted_file_cannot_be_read(monkeypatch, capsys, tmp_path) -> None:
+    fake = FakeHomeClaw([], [])
+    missing = str(tmp_path / "missing.json")
+    code, _, err = _main(monkeypatch, capsys, ["--wanted", missing], fake)
+    assert (code, err) == (2, f"error: cannot read --wanted {missing}: No such file or directory.\n")
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    code, _, err = _main(monkeypatch, capsys, ["--wanted", str(broken)], fake)
+    assert code == 2
+    assert err.startswith(f"error: cannot read --wanted {broken}: Expecting property name")
+    assert fake.commands == []
+
+
+def test_token_file_cannot_be_read(monkeypatch, capsys, tmp_path) -> None:
+    ha = FakeHomeAssistant()
+    argv = _with_ha(monkeypatch, ha)
+    missing = str(tmp_path / "token")
+    code, _, err = _main(monkeypatch, capsys, [*argv, "--token-file", missing], FakeHomeClaw([], []))
+    assert (code, err) == (
+        2, f"error: cannot read --token-file {missing}: No such file or directory.\n"
+    )
+    assert ha.requests == []
+
+
+def test_ha_url_is_not_a_url(monkeypatch, capsys) -> None:
+    ha = FakeHomeAssistant()
+    _with_ha(monkeypatch, ha)
+    for url in ("homeassistant.local:8123", "homeassistant.local", "ftp://ha.test"):
+        code, _, err = _main(monkeypatch, capsys, ["--ha-url", url], FakeHomeClaw([], []))
+        assert (code, err) == (
+            2,
+            (f'error: --ha-url "{url}" is not a URL; give it with http:// or https://, for '
+             "example http://homeassistant.local:8123.\n"),
+        )
+    assert ha.requests == []
+
+
+def test_home_assistant_cannot_be_reached(monkeypatch, capsys) -> None:
+    import urllib.error
+
+    def refused(request, timeout: float):
+        raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+    def times_out(request, timeout: float):
+        raise TimeoutError("timed out")
+
+    for urlopen, reason in ((refused, "[Errno 61] Connection refused"), (times_out, "timed out")):
+        argv = _with_ha(monkeypatch, urlopen)
+        code, _, err = _main(monkeypatch, capsys, argv, FakeHomeClaw([], []))
+        assert (code, err) == (
+            1,
+            (f"error: cannot reach Home Assistant at http://ha.test:8123/: {reason}. Check "
+             "--ha-url (or HKLS_HA_URL) and that Home Assistant is running.\n"),
+        )
+
+
+def test_token_refused_stops_at_once(monkeypatch, capsys) -> None:
+    """A wrong token, or one of a user who is not an administrator (also 401): one line,
+    and nothing after the first call."""
+    for status in (401, 403):
+        ha = FakeHomeAssistant(set_locks_status=status)
+        argv = _with_ha(monkeypatch, ha)
+        fake = FakeHomeClaw([], [])
+        code, out, err = _main(monkeypatch, capsys, argv, fake)
+        assert (code, err) == (
+            1,
+            (f"error: Home Assistant refused the token ({status}). Use a long-lived access "
+             "token of an administrator, made in your Home Assistant profile under Security.\n"),
+        )
+        assert "Add lock" not in out
+        assert len(ha.requests) == 1
+        assert fake.commands == [["list", "--category", "lock"]]
+
+
+def test_integration_not_added(monkeypatch, capsys) -> None:
+    """Neither action is there: a warning for the locks, then one line, and no plan."""
+    ha = FakeHomeAssistant(set_locks_status=400, rules_status=400)
+    argv = _with_ha(monkeypatch, ha)
+    fake = FakeHomeClaw([], [])
+    code, out, err = _main(monkeypatch, capsys, argv, fake)
+    assert code == 1
+    assert (
+        "Home Assistant did not take the list of locks (400: Service "
+        "homekit_lock_sync.set_apple_locks not found.). HomeKit Lock Sync is not set up "
+        'there, or is a version without this action; "Add lock" offers only manual entry.'
+    ) in out
+    assert err == (
+        "error: Home Assistant has no HomeKit Lock Sync set up (400: 400: Bad Request). Add "
+        "the integration under Settings → Devices & services, then run again.\n"
+    )
+    assert fake.commands == [["list", "--category", "lock"]]
+
+
+def test_other_http_errors(monkeypatch, capsys) -> None:
+    for ha, action in (
+        (FakeHomeAssistant(set_locks_status=500), "set_apple_locks"),
+        (FakeHomeAssistant(rules_status=500), "apple_rules"),
+    ):
+        argv = _with_ha(monkeypatch, ha)
+        code, _, err = _main(monkeypatch, capsys, argv, FakeHomeClaw([], []))
+        assert code == 1
+        assert err.startswith(f"error: Home Assistant answered 500 to homekit_lock_sync.{action}: ")
+
+
+def test_answer_is_not_home_assistants(monkeypatch, capsys) -> None:
+    for answer, reason in ((b"<html>router</html>", "not JSON"), (b'{"ok": 1}', "no service_response")):
+        argv = _with_ha(monkeypatch, FakeHomeAssistant(rules_answer=answer))
+        code, _, err = _main(monkeypatch, capsys, argv, FakeHomeClaw([], []))
+        assert (code, err) == (
+            1,
+            (f"error: the answer from http://ha.test:8123/ is not Home Assistant's ({reason}). "
+             "Check --ha-url.\n"),
+        )

@@ -50,6 +50,7 @@ import sys
 import tempfile
 from typing import Any, Callable, Optional
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_CLI = "/Applications/HomeClaw.app/Contents/MacOS/homeclaw-cli"
@@ -102,8 +103,34 @@ def homekit_number(characteristic: str, value: Any) -> str:
     return str(int(number)) if number.is_integer() else text
 
 
-class HomeClawError(Exception):
+class Failure(Exception):
+    """An ordinary failure, such as a wrong option or a service that does not answer.
+    main() prints it as one line and exits with `code`."""
+
+    code = 1
+
+
+class InputError(Failure):
+    """An option or a file given on the command line cannot be used."""
+
+    code = 2
+
+
+class HomeClawError(Failure):
     """homeclaw-cli failed."""
+
+
+class HomeAssistantError(Failure):
+    """Home Assistant could not be reached, or did not do what was asked."""
+
+
+class HomeAssistantHTTPError(HomeAssistantError):
+    """Home Assistant answered an action with an HTTP error other than 401 or 403."""
+
+    def __init__(self, code: int, body: str, action: str) -> None:
+        super().__init__(f"Home Assistant answered {code} to {action}: {body}.")
+        self.status = code
+        self.body = body
 
 
 # --- Planning (no HomeClaw calls) -------------------------------------------------------
@@ -537,6 +564,13 @@ def format_plan(plan: Plan) -> str:
 
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
+# How long one homeclaw-cli command may take.
+HOMECLAW_TIMEOUT = 900
+
+
+def _one_line(text: str, limit: int = 200) -> str:
+    """text with its whitespace folded to single spaces, cut at limit characters."""
+    return " ".join(text.split())[:limit]
 
 
 class HomeClaw:
@@ -551,13 +585,40 @@ class HomeClaw:
         command = [self.cli, *args, "--json"]
         if self.home and home:
             command += ["--home", self.home]
-        result = self.runner(command, input=stdin, capture_output=True, text=True, timeout=900)
+        what = " ".join(args[:2])
+        try:
+            result = self.runner(
+                command, input=stdin, capture_output=True, text=True, timeout=HOMECLAW_TIMEOUT
+            )
+        except FileNotFoundError as err:
+            raise HomeClawError(
+                f"homeclaw-cli not found at {self.cli}. Install HomeClaw (see the README), "
+                "or give the path of its homeclaw-cli with --cli."
+            ) from err
+        except OSError as err:
+            raise HomeClawError(
+                f"cannot run homeclaw-cli at {self.cli}: {err.strerror or err}. Give the path "
+                "of HomeClaw's homeclaw-cli with --cli."
+            ) from err
+        except subprocess.TimeoutExpired as err:
+            raise HomeClawError(
+                f'homeclaw-cli did not answer "{what}" within {HOMECLAW_TIMEOUT // 60} '
+                "minutes. Check that HomeClaw is running and can reach the home, then run again."
+            ) from err
         if result.returncode != 0:
             raise HomeClawError(
-                f"{' '.join(args[:2])} failed ({result.returncode}): "
+                f"{what} failed ({result.returncode}): "
                 f"{(result.stderr or result.stdout).strip()}"
             )
-        return json.loads(result.stdout) if result.stdout.strip() else None
+        if not result.stdout.strip():
+            return None
+        try:
+            return json.loads(result.stdout)
+        except ValueError as err:
+            raise HomeClawError(
+                f'homeclaw-cli {what} did not print JSON: "{_one_line(result.stdout)}". '
+                "Check that HomeClaw is running and up to date."
+            ) from err
 
     def accessories(self) -> list[dict[str, Any]]:
         return self._run(["list"])
@@ -740,28 +801,88 @@ class HomeClaw:
 # --- Running ----------------------------------------------------------------------------
 
 
-def fetch_wanted(url: str, token: str) -> dict[str, Any]:
-    """Call the homekit_lock_sync.apple_rules action and return its response."""
+def check_url(url: str) -> None:
+    """Raise InputError unless url is an http or https URL with a host."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise InputError(
+            f'--ha-url "{url}" is not a URL; give it with http:// or https://, for example '
+            "http://homeassistant.local:8123."
+        )
+
+
+def _post(url: str, token: str, path: str, data: bytes, action: str) -> bytes:
+    """Call one of the integration's actions and return the answer's body.
+
+    A 401 or 403 is a token Home Assistant does not take (a wrong one, or one of a user
+    who is not an administrator): HomeAssistantError. Any other HTTP error is
+    HomeAssistantHTTPError, for the caller to explain.
+    """
     request = urllib.request.Request(
-        url.rstrip("/") + SERVICE_PATH,
-        data=b"{}",
+        url.rstrip("/") + path,
+        data=data,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)["service_response"]
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise HomeAssistantError(
+                f"Home Assistant refused the token ({err.code}). Use a long-lived access "
+                "token of an administrator, made in your Home Assistant profile under Security."
+            ) from err
+        body = _one_line(err.read().decode(errors="replace"))
+        raise HomeAssistantHTTPError(err.code, body, action) from err
+    except urllib.error.URLError as err:
+        raise HomeAssistantError(
+            f"cannot reach Home Assistant at {url}: {err.reason}. Check --ha-url (or "
+            "HKLS_HA_URL) and that Home Assistant is running."
+        ) from err
+    except OSError as err:
+        # A timeout or a dropped connection while reading the answer.
+        raise HomeAssistantError(
+            f"cannot reach Home Assistant at {url}: {err}. Check --ha-url (or "
+            "HKLS_HA_URL) and that Home Assistant is running."
+        ) from err
+
+
+def fetch_wanted(url: str, token: str) -> dict[str, Any]:
+    """Call the homekit_lock_sync.apple_rules action and return its response."""
+    try:
+        body = _post(url, token, SERVICE_PATH, b"{}", "homekit_lock_sync.apple_rules")
+    except HomeAssistantHTTPError as err:
+        # 400 is what Home Assistant answers when the action is not there (the
+        # integration not added) or the integration is not loaded.
+        if err.status != 400:
+            raise
+        raise HomeAssistantError(
+            f"Home Assistant has no HomeKit Lock Sync set up (400: {err.body}). Add the "
+            "integration under Settings → Devices & services, then run again."
+        ) from err
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer, reason = None, "not JSON"
+    else:
+        reason = "no service_response"
+    if not isinstance(answer, dict) or "service_response" not in answer:
+        raise HomeAssistantError(
+            f"the answer from {url} is not Home Assistant's ({reason}). Check --ha-url."
+        )
+    return answer["service_response"]
 
 
 def send_locks(url: str, token: str, locks: list[dict[str, str | None]]) -> None:
     """Call the homekit_lock_sync.set_apple_locks action with the locks in Apple Home."""
-    request = urllib.request.Request(
-        url.rstrip("/") + SET_LOCKS_PATH,
-        data=json.dumps({"locks": locks}).encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
+    _post(
+        url,
+        token,
+        SET_LOCKS_PATH,
+        json.dumps({"locks": locks}).encode(),
+        "homekit_lock_sync.set_apple_locks",
     )
-    with urllib.request.urlopen(request, timeout=30):
-        pass
 
 
 class StoreError(Exception):
@@ -923,12 +1044,15 @@ def offer_locks(
     locks = gather_locks(hc, store, out)
     try:
         send_locks(url, token, locks)
-    except urllib.error.HTTPError as err:
-        # 400 is what an integration without the action answers.
-        body = err.read().decode(errors="replace").strip()
+    except HomeAssistantHTTPError as err:
+        # 400 is what Home Assistant answers when the action is not there: the
+        # integration is not added, or is a version without it. The run goes on.
+        if err.status != 400:
+            raise
         out(
-            f"Home Assistant did not take the list of locks ({err.code}: {body}); "
-            '"Add lock" offers only manual entry.'
+            f"Home Assistant did not take the list of locks (400: {err.body}). HomeKit Lock "
+            'Sync is not set up there, or is a version without this action; "Add lock" '
+            "offers only manual entry."
         )
         return False
     names = ", ".join(lock["name"] or "" for lock in locks) or "none"
@@ -1117,18 +1241,30 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
         out(json.dumps({"locks": locks}, indent=2))
         return 0
     if args.wanted:
-        wanted = json.loads(Path(args.wanted).read_text())
+        try:
+            wanted = json.loads(Path(args.wanted).read_text())
+        except (OSError, ValueError) as err:
+            raise InputError(
+                f"cannot read --wanted {args.wanted}: {getattr(err, 'strerror', None) or err}."
+            ) from err
         wanted = wanted.get("service_response", wanted)
     else:
         token = os.environ.get("HKLS_HA_TOKEN")
         if args.token_file:
-            token = Path(args.token_file).expanduser().read_text().strip()
+            try:
+                token = Path(args.token_file).expanduser().read_text().strip()
+            except (OSError, ValueError) as err:
+                raise InputError(
+                    f"cannot read --token-file {args.token_file}: "
+                    f"{getattr(err, 'strerror', None) or err}."
+                ) from err
         if not args.ha_url or not token:
             out(
                 "Give --wanted FILE, or --ha-url (or HKLS_HA_URL) and a token "
                 "(HKLS_HA_TOKEN or --token-file)."
             )
             return 2
+        check_url(args.ha_url)
         sent = offer_locks(hc, args.ha_url, token, out, args.homekit_store)
         if args.locks_only:
             return 0 if sent else 1
@@ -1249,9 +1385,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run(args, HomeClaw(args.cli, args.home))
-    except HomeClawError as err:
+    except Failure as err:
         print(f"error: {err}", file=sys.stderr)
-        return 1
+        return err.code
 
 
 if __name__ == "__main__":
