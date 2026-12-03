@@ -249,6 +249,8 @@ Log lines are quoted as Home Assistant writes them; `<name>` is the lock's name 
 - **The script stops with "Home Assistant refused the token".** The token is wrong, or its user is not an administrator (step 5).
 - **"Add lock" offers no list, only the form.** The script has not sent the locks, or every lock it sent is added already. Run step 5.
 
+To report a problem, open an issue and attach the integration's diagnostics: in Settings → Devices & services → HomeKit Lock Sync, the entry's ⋮ menu, Download diagnostics. The file names no lock, room or home: locks are "lock 1", "lock 2" in the order they were added, and device ids, addresses and rooms are redacted. Home Assistant adds its own version, time zone and the custom integrations installed.
+
 For more detail in the log, add this to `configuration.yaml` (under an existing `logger:` section's `logs:`, if there is one) and restart Home Assistant. `info` adds each missed request and each lock that answers again; `debug` also each request and answer.
 
 ```yaml
