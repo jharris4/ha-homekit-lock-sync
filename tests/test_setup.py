@@ -199,6 +199,79 @@ async def test_adopted_helpers_make_no_switches(hass: HomeAssistant) -> None:
     assert hass.states.get("lock.front_door_lock").state == "unlocked"
 
 
+async def test_adopting_helpers_removes_the_own_entities(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    """The switches and the key a helper replaces leave the registry instead of
+    staying behind as no longer provided. Dropping the helpers makes them again: Home
+    Assistant gives back their registry settings (the rename, hidden), and they are set
+    not exposed again, as new ones are."""
+    await _expose_new_on_everywhere(hass)
+    await async_setup_component(
+        hass,
+        "input_boolean",
+        {
+            "input_boolean": {
+                "door_status": {"name": "Front Door Lock status"},
+                "door_lock": {"name": "Front Door Lock action lock"},
+                "door_unlock": {"name": "Front Door Lock action unlock"},
+            }
+        },
+    )
+    entry = await setup_entry(hass, lock_subentry("Front Door"), lock_subentry("Side Gate"))
+    subentry_id = next(i for i, s in entry.subentries.items() if s.title == "Front Door")
+    entity_registry.async_update_entity("switch.hkls_front_door_status", name="Renamed")
+    async_expose_entity(hass, "conversation", "switch.hkls_front_door_status", True)
+
+    async def change(**adopted: str) -> None:
+        hass.config_entries.async_update_subentry(
+            entry,
+            entry.subentries[subentry_id],
+            data={**lock_subentry("Front Door", **adopted)["data"]},
+        )
+        await hass.async_block_till_done()
+
+    def gone(*entity_ids: str) -> None:
+        for entity_id in entity_ids:
+            assert hass.states.get(entity_id) is None, entity_id
+            assert entity_registry.async_get(entity_id) is None, entity_id
+
+    status = ("status", "jammed", "unknown")
+    commands = ("lock", "unlock")
+    key = "light.hkls_front_door_command_key"
+
+    # The status adopted: its three switches go, the commands and the key stay.
+    await change(status_entity="input_boolean.door_status")
+    gone(*(f"switch.hkls_front_door_{suffix}" for suffix in status))
+    for suffix in commands:
+        assert hass.states.get(f"switch.hkls_front_door_{suffix}").state != "unavailable"
+    assert hass.states.get(key).state != "unavailable"
+
+    # Both commands adopted too: their switches and the key go.
+    await change(
+        status_entity="input_boolean.door_status",
+        lock_entity="input_boolean.door_lock",
+        unlock_entity="input_boolean.door_unlock",
+    )
+    gone(*(f"switch.hkls_front_door_{suffix}" for suffix in commands), key)
+    for suffix in ("state_request", "battery_request"):
+        assert hass.states.get(f"switch.hkls_front_door_{suffix}").state != "unavailable"
+    # The other lock keeps everything.
+    for entity_id in _apple_facing("side_gate"):
+        assert hass.states.get(entity_id).state != "unavailable", entity_id
+
+    # Dropped again: made again, with the registry settings they had.
+    await change()
+    for suffix in (*status, *commands):
+        entity_id = f"switch.hkls_front_door_{suffix}"
+        entity = entity_registry.async_get(entity_id)
+        assert hass.states.get(entity_id).state != "unavailable", entity_id
+        assert entity.hidden_by is er.RegistryEntryHider.INTEGRATION, entity_id
+        assert entity.name == ("Renamed" if suffix == "status" else None), entity_id
+        assert not async_should_expose(hass, "conversation", entity_id), entity_id
+    assert entity_registry.async_get(key).hidden_by is er.RegistryEntryHider.INTEGRATION
+
+
 async def test_apple_rules_action(hass: HomeAssistant) -> None:
     """The action returns the shared scenes and 12 rules per lock, using the names Apple
     Home shows, plus the per-lock pieces for whatever was not adopted. A lock with its

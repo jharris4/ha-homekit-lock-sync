@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .entity import is_new_entity, lock_device, unexpose_new_entity
+from .entity import is_new_entity, lock_device, remove_left_over, unexpose_new_entity
 from .hub import HomeKitSyncConfigEntry
 from .points import OwnPoint
 from .synced_lock import SyncedLock
@@ -28,6 +28,13 @@ async def async_setup_entry(
                 for point in lock.own_points
             ],
             config_subentry_id=lock.subentry_id,
+        )
+        remove_left_over(
+            hass,
+            entry.entry_id,
+            Platform.SWITCH,
+            lock.subentry_id,
+            {point.unique_id for point in lock.own_points},
         )
 
 

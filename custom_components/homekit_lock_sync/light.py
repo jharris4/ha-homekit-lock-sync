@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .command_key import CommandKey
-from .entity import is_new_entity, lock_device, unexpose_new_entity
+from .entity import is_new_entity, lock_device, remove_left_over, unexpose_new_entity
 from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub
 from .synced_lock import SyncedLock
 
@@ -34,6 +34,14 @@ async def async_setup_entry(
                 [KeyLight(lock, key, is_new_entity(hass, Platform.LIGHT, key.unique_id))],
                 config_subentry_id=lock.subentry_id,
             )
+        # A lock with both commands adopted has no key: leave none behind.
+        remove_left_over(
+            hass,
+            entry.entry_id,
+            Platform.LIGHT,
+            lock.subentry_id,
+            {key.unique_id} if key is not None else set(),
+        )
 
 
 class AnswerLight(LightEntity):

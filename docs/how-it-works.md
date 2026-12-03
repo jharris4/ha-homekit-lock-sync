@@ -49,6 +49,8 @@ The Apple-facing entities have plain friendly names ("Front Door Lock status"), 
 
 A lock can adopt existing `input_boolean` or `switch` entities for its status, lock and unlock instead of the integration's own switches (`points.py` hides which kind it is). This exists for setups that already have Home-app automations driving such helpers. A lock with an adopted status cannot show jammed or unknown, since one on/off value cannot carry four states.
 
+When a lock adopts a helper, the integration's own switches it no longer has (and its key dimmer, once both commands are adopted) are removed from the entity registry, so none is left behind as no longer provided. Dropping the helper later makes them again. Home Assistant keeps a removed entity's registry settings and gives them back (a rename, its area and labels, whether it is hidden or disabled); it is set not exposed to any voice assistant again, as a new one is.
+
 ## A request
 
 `hub.py` runs one request at a time, for state and battery alike:

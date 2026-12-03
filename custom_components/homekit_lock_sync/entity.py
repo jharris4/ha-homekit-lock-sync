@@ -32,6 +32,22 @@ def is_new_entity(hass: HomeAssistant, platform: str, unique_id: str) -> bool:
     return er.async_get(hass).async_get_entity_id(platform, DOMAIN, unique_id) is None
 
 
+def remove_left_over(
+    hass: HomeAssistant, entry_id: str, domain: str, subentry_id: str, keep: set[str]
+) -> None:
+    """Remove the registry entries of a lock's entities in this domain whose unique id
+    is not in keep: those an adopted helper replaced. Otherwise they stay behind,
+    unavailable, as no longer provided. Made again later, they are new entities."""
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry_id):
+        if (
+            entity.domain == domain
+            and entity.config_subentry_id == subentry_id
+            and entity.unique_id not in keep
+        ):
+            registry.async_remove(entity.entity_id)
+
+
 def unexpose_new_entity(hass: HomeAssistant, entity_id: str) -> None:
     """Expose a new Apple-facing entity to no voice assistant.
 
