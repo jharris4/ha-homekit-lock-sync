@@ -62,7 +62,7 @@ When a lock adopts a helper, the integration's own switches it no longer has (an
 
 With no answer before the timeout, the lock gets a miss, and the poller waits a further 30 s so a late answer is not credited to the next lock. A brightness written while nothing is asked is ignored with a warning.
 
-State requests go to every lock 90 s after Home Assistant starts (the home hubs need time to reconnect to the bridge), then every state interval (15 min by default), and for one lock after a command to it times out. Battery requests follow each lock's first state answer, then every battery interval (6 h by default).
+State requests go to every lock 90 s after Home Assistant starts (the home hubs need time to reconnect to the bridge), then every state interval (15 min by default), for one lock when a command to it starts with its target state already shown, and after a command to it times out without reaching its target. Battery requests follow each lock's first state answer, then every battery interval (6 h by default).
 
 State answers, as dimmer brightness:
 
@@ -127,7 +127,9 @@ What is kept: each lock's instance name, last address, whether it has ever repli
 
 ## Commands
 
-A lock command reports `locking` (or `unlocking`), sets the lock's key dimmer to the command's brightness (37 % for lock, 73 % for unlock) and starts a 20 s timeout. 0.75 s later it turns the command switch on. An Apple Home rule on that switch, with the conditions that the key is on and at that brightness, runs a scene that sets the lock's target state. When the status report reaches the target, the command ends: the key is cleared (1 %, then off, as an answer dimmer is reset) and the switch goes off. On timeout the same happens, a warning is logged and the lock's state is requested. A jam ends a command at once. A new command replaces a pending one: the key changes to its value and the 0.75 s starts again, so a command replaced in that time never turns its switch on. Commands are never retried.
+A lock command reports `locking` (or `unlocking`), sets the lock's key dimmer to the command's brightness (37 % for lock, 73 % for unlock) and starts a 20 s timeout. 0.75 s later it turns the command switch on. An Apple Home rule on that switch, with the conditions that the key is on and at that brightness, runs a scene that sets the lock's target state. When the status report reaches the target, the command ends: the key is cleared (1 %, then off, as an answer dimmer is reset) and the switch goes off. On timeout the same happens; unless the lock then shows the target state, a warning is logged and the lock's state is requested. A jam ends a command at once. A new command replaces a pending one: the key changes to its value and the 0.75 s starts again, so a command replaced in that time never turns its switch on. Commands are never retried.
+
+A command whose target state the lock already shows (locking a door shown locked) changes nothing on the Apple side, so no report comes. It is sent all the same, since what the lock shows may be stale, and the lock's state is requested at once. An answer that agrees ends the command, but not sooner than 6 s after it began: ending clears the key and turns the switch off, and the home hub must have had both first. An answer that differs counts only once a second one says the same; the command then waits for the door's report or the timeout like any other, so a door shown locked that was unlocked and did not move ends in the usual warning. This applies only when no other command is pending: a command that replaces another waits for its report or its timeout, since the first may have moved the door already.
 
 The 0.75 s is there because HomeKit Bridge sends changes to a controller in batches, at most 0.5 s after the first change, with only the last value of each characteristic (HAP-python's `EVENT_COALESCE_TIME_WINDOW`). After 0.75 s the key has gone out in an earlier batch than the switch.
 
