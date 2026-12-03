@@ -4,7 +4,7 @@ A Home Assistant custom integration for HomeKit locks that stay paired to Apple 
 
 What you get for each lock in Home Assistant: a lock entity that locks and unlocks the door and shows locked, unlocked, jammed and unknown; a battery sensor in ten-point bands; a reachability sensor over Thread; and, shared by all locks, a link sensor that shows whether the Apple side is answering.
 
-Status: version 0.2.2. In daily use on three Schlage Encode Plus locks since November 2026, on Home Assistant 2026.11. Not tested with other locks or other Home Assistant versions. This integration locks and unlocks doors: use it at your own risk, and read [Security](#security) and [Limitations](#limitations) first. How it works inside is in [docs/how-it-works.md](docs/how-it-works.md).
+Status: version 0.2.2. In daily use on three Schlage Encode Plus locks since November 2026. Not tested with other locks. This integration locks and unlocks doors: use it at your own risk, and read [Security](#security) and [Limitations](#limitations) first. How it works inside is in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Why not something simpler
 
@@ -25,8 +25,8 @@ So the only way across is the one Apple Home already has: accessories that Home 
 
 ## Requirements
 
-- Home Assistant with HomeKit Bridge, and Apple Home with a home hub (Apple TV or HomePod) that runs the rules.
-- A Mac signed in to an Apple account that is a member of the home, with HomeClaw (below). The Mac is needed only to create and update the Apple Home rules; the rules run on the home hub, and the integration works with the Mac off.
+- Home Assistant 2026.11.3 or later, with HomeKit Bridge, and Apple Home with a home hub (Apple TV or HomePod) that runs the rules.
+- A Mac with macOS 26 or later, signed in to an Apple account that is a member of the home, with HomeClaw (below). The Mac is needed only to create and update the Apple Home rules; the rules run on the home hub, and the integration works with the Mac off.
 - For the reachability check: a route from Home Assistant into the locks' Thread network (see [Reachability over Thread](#reachability-over-thread)).
 
 ## Installing HomeClaw on the Mac
@@ -48,17 +48,6 @@ The Marketplace installs the integration on Home Assistant and nothing on the Ma
 3. Check it: `python3 apple/hkls_apply.py --help` prints the script's options. The script needs only Python's standard library and runs on the Python 3.9 in Apple's command line tools. If they are not installed, macOS offers to install them the first time `python3` runs; accept, then run the command again.
 
 With git instead: `git clone https://github.com/jharris4/ha-homekit-lock-sync.git`, then `git checkout <version>` inside it.
-
-## Tests
-
-The integration tests run a real Home Assistant core in-process and fail on any logged error. They use the `pytest-homeassistant` package pinned to Home Assistant 2026.11.3, since `pytest-homeassistant-custom-component` had no release for 2026.11 when this was written. No test touches a real home: Apple Home, HomeClaw, zeroconf and the pings are all faked.
-
-```sh
-python3.14 -m venv .venv
-.venv/bin/pip install -r tests/requirements_test.txt
-.venv/bin/python -m pytest tests
-.venv/bin/ruff check custom_components tests apple
-```
 
 ## Setting up
 
@@ -210,10 +199,25 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 - **A command starts 0.75 s late.** Home Assistant sets the lock's key first and turns the command switch on 0.75 s later, so that Apple Home has the key before the switch.
 - **No retries.** A lock or unlock that is not confirmed within 20 s (an option) logs a warning and asks for the lock's state; it is not sent again, since a door moving late would be a surprise.
 - **Jammed and unknown need the integration's own status switch.** A lock that adopts an existing status helper shows only locked and unlocked.
-- **About 20 scenes to hide by hand** (Setting up, step 9). HomeKit gives other apps no access to "Show in Home View".
+- **Scenes to hide by hand** (Setting up, step 9): 20 for the first lock with its own switches, and 6 for each further one, so 32 for three. HomeKit gives other apps no access to "Show in Home View".
 - **A changed rule trigger is not updated.** HomeClaw cannot change a rule's trigger in place. If an update ever changes one, the script stops, names the rule and gives the `homeclaw-cli automations delete <id>` command to run before running the script again.
 - **Not known yet:** whether the requests cost lock battery (both intervals are options for that reason), and whether a lock or unlock sent by a rule triggers the Home app's lock notifications when nobody is home.
 - **One lock model tested**: the Schlage Encode Plus. Other HomeKit locks should work, since everything goes through standard HomeKit characteristics, but none has been tried.
+
+## Development
+
+For changing the integration or the script. Nothing here is needed to use it.
+
+### Tests
+
+The integration tests run a real Home Assistant core in-process and fail on any logged error. They use the `pytest-homeassistant` package pinned to Home Assistant 2026.11.3, since `pytest-homeassistant-custom-component` had no release for 2026.11 when this was written. No test touches a real home: Apple Home, HomeClaw, zeroconf and the pings are all faked.
+
+```sh
+python3.14 -m venv .venv
+.venv/bin/pip install -r tests/requirements_test.txt
+.venv/bin/python -m pytest tests
+.venv/bin/ruff check custom_components tests apple
+```
 
 ## License
 
