@@ -156,6 +156,20 @@ def _adopted_errors(user_input: dict[str, Any]) -> dict[str, str]:
     return errors
 
 
+def _apple_name_error(apple_name: str, entry: ConfigEntry, own: str | None = None) -> str | None:
+    """An Apple name must be given and belong to one lock, compared ignoring case. own
+    is the subentry id of the lock being changed, which is not compared with itself."""
+    if not apple_name:
+        return "apple_name_empty"
+    if any(
+        subentry_id != own
+        and sub.data.get(CONF_APPLE_NAME, "").casefold() == apple_name.casefold()
+        for subentry_id, sub in entry.subentries.items()
+    ):
+        return "apple_name_taken"
+    return None
+
+
 def suggested_name(apple_name: str) -> str:
     """The Home Assistant name for a lock with this Apple name. A trailing "Lock" is
     dropped, since the lock entity adds one ("Front Door" gives "Front Door Lock")."""
@@ -328,11 +342,14 @@ class LockSubentryFlow(ConfigSubentryFlow):
                 for sub in self._get_entry().subentries.values()
             ):
                 errors[CONF_NAME] = "already_configured"
+            apple_name = user_input[CONF_APPLE_NAME].strip()
+            if error := _apple_name_error(apple_name, self._get_entry()):
+                errors[CONF_APPLE_NAME] = error
             if not errors:
                 data = {
                     CONF_NAME: name,
                     CONF_KEY: key,
-                    CONF_APPLE_NAME: user_input[CONF_APPLE_NAME].strip(),
+                    CONF_APPLE_NAME: apple_name,
                 }
                 data.update({k: user_input[k] for k in ADOPTED_KEYS if user_input.get(k)})
                 self._data = data
@@ -410,11 +427,14 @@ class LockSubentryFlow(ConfigSubentryFlow):
             errors = _adopted_errors(user_input)
             if other := user_of(user_input.get(CONF_DEVICE_ID), taken) or "":
                 errors[CONF_DEVICE_ID] = "device_id_taken"
+            apple_name = user_input[CONF_APPLE_NAME].strip()
+            if error := _apple_name_error(apple_name, self._get_entry(), subentry.subentry_id):
+                errors[CONF_APPLE_NAME] = error
             if not errors:
                 data = {
                     CONF_NAME: subentry.data[CONF_NAME],
                     CONF_KEY: subentry.data[CONF_KEY],
-                    CONF_APPLE_NAME: user_input[CONF_APPLE_NAME].strip(),
+                    CONF_APPLE_NAME: apple_name,
                 }
                 data.update({k: user_input[k] for k in ADOPTED_KEYS if user_input.get(k)})
                 data = _with_device_id(data, user_input.get(CONF_DEVICE_ID))

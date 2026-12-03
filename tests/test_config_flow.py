@@ -326,6 +326,44 @@ async def test_lock_flow_errors(hass: HomeAssistant) -> None:
     assert result["errors"] == {"unlock_entity": "same_entity"}
 
 
+async def test_apple_name_given_and_one_lock_only(hass: HomeAssistant) -> None:
+    """An Apple name of only spaces is refused, and so is one another lock has,
+    compared ignoring case, in "Add lock" and in reconfigure; reconfigure does not
+    compare a lock with itself."""
+    entry = await setup_entry(hass, lock_subentry("Front Door"), lock_subentry("Side Gate"))
+
+    result = await _start_lock_flow(hass, entry.entry_id)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Garage Door", "apple_name": "   "}
+    )
+    assert result["errors"] == {"apple_name": "apple_name_empty"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Garage Door", "apple_name": " front door "}
+    )
+    assert result["errors"] == {"apple_name": "apple_name_taken"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Garage Door", "apple_name": "Garage Door"}
+    )
+    assert result["step_id"] == "reachability"
+
+    gate = next(i for i, s in entry.subentries.items() if s.title == "Side Gate")
+    result = await _reconfigure(hass, entry, gate)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_name": "  ", "device_id": "none"}
+    )
+    assert result["errors"] == {"apple_name": "apple_name_empty"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_name": "FRONT DOOR", "device_id": "none"}
+    )
+    assert result["errors"] == {"apple_name": "apple_name_taken"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"apple_name": "side gate", "device_id": "none"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.subentries[gate].data["apple_name"] == "side gate"
+
+
 async def test_reconfigure_lock(hass: HomeAssistant) -> None:
     """Reconfigure changes the Apple name and the pickers; dropping a picker brings the
     lock's own switch back."""

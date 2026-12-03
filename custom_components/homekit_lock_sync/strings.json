@@ -46,6 +46,8 @@
       },
       "error": {
         "already_configured": "A lock with this name already exists.",
+        "apple_name_empty": "The Apple name must not be empty.",
+        "apple_name_taken": "Another lock already uses this Apple name.",
         "device_id_taken": "Another lock, {other}, already uses this record.",
         "invalid_name": "The name must contain letters or digits.",
         "own_entity": "This is one of HomeKit Lock Sync's own switches.",
