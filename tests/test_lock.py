@@ -65,6 +65,19 @@ def _states(apple: FakeApple, entity_id: str) -> list[str]:
     return [state for eid, state, _ in apple.log if eid == entity_id]
 
 
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The integration's warnings and errors."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("custom_components.") and r.levelno >= logging.WARNING
+    ]
+
+
+def _state_requests(apple: FakeApple) -> int:
+    return apple.requests().count(STATE_REQ)
+
+
 def _record(hass: HomeAssistant, entity_id: str = LOCK) -> list[str]:
     """Every state entity_id is written with from now on."""
     seen: list[str] = []
@@ -169,23 +182,165 @@ async def test_lock_timeout_asks_for_state(
     apple.stop()
 
 
-async def test_command_already_in_state_is_quiet(
+async def test_command_already_in_state_is_confirmed(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Locking a locked door changes no status; the timeout ends it without a warning."""
+    """Locking a door shown locked still sends the key and the switch, and asks for the
+    lock's state. The answer agrees at once, and the command ends 6 s after it began,
+    without a warning. The answer coming before the switch turns on does not stop it."""
     await setup_entry(hass, lock_subentry("Front Door"))
     await _switch(hass, STATUS, True)
     await advance(hass, freezer, 1)
     apple = FakeApple(hass, FakeLock("front_door", locked=True))
 
-    await _lock(hass, "lock")
-    assert hass.states.get(LOCK).state == "locking"
     with caplog.at_level(logging.WARNING):
-        await advance(hass, freezer, 20)
-    assert "not confirmed" not in caplog.text
+        await _lock(hass, "lock")
+        assert hass.states.get(LOCK).state == "locking"
+        assert _state_requests(apple) == 1
+        await advance(hass, freezer, 5.75, step=0.25, exact=True)
+        assert hass.states.get(LOCK).state == "locking"
+        assert hass.states.get(LOCK_CMD).state == "on"
+        await advance(hass, freezer, 0.25, exact=True)
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(LOCK_CMD).state == "off"
-    assert "on" not in _states(apple, STATE_REQ)
+    assert hass.states.get(KEY).state == "off"
+    assert _states(apple, LOCK_CMD) == ["on", "off"]
+    assert _key_writes(apple) == [("on", KEY_LOCK), ("on", KEY_RESET), ("off", None)]
+    with caplog.at_level(logging.WARNING):
+        await advance(hass, freezer, 25)
+    assert _warnings(caplog) == []
+    assert _state_requests(apple) == 1
+    apple.stop()
+
+
+async def test_command_already_in_state_answered_late(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """An answer that agrees after the 6 s ends the command when it comes."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, False)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=False, delay=9))
+
+    await _lock(hass, "unlock")
+    await advance(hass, freezer, 8.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK).state == "unlocking"
+    await advance(hass, freezer, 0.25, exact=True)
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert hass.states.get(UNLOCK_CMD).state == "off"
+    apple.stop()
+
+
+async def test_command_already_in_state_not_answered(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no answer, the command ends at its timeout as before, without a warning or
+    another request."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+    apple.answering = False
+
+    await _lock(hass, "lock")
+    await advance(hass, freezer, 19.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK).state == "locking"
+    with caplog.at_level(logging.WARNING):
+        await advance(hass, freezer, 0.25, exact=True)
+    assert hass.states.get(LOCK).state == "locked"
+    assert hass.states.get(LOCK_CMD).state == "off"
+    assert _warnings(caplog) == []
+    assert _state_requests(apple) == 1
+    apple.stop()
+
+
+async def test_command_on_a_stale_state_moves_the_door(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shown locked, but the door is unlocked: the command locks it. The first answer
+    (unlocked, read before the door moved) differs and is asked again; the second says
+    locked, and the command ends at 6 s."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=False))
+
+    with caplog.at_level(logging.WARNING):
+        await _lock(hass, "lock")
+        await advance(hass, freezer, 6, step=0.25, exact=True)
+    assert apple.locks["front_door"].locked is True
+    assert hass.states.get(LOCK).state == "locked"
+    assert hass.states.get(LOCK_CMD).state == "off"
+    assert _state_requests(apple) == 2
+    assert _warnings(caplog) == []
+    apple.stop()
+
+
+async def test_command_on_a_stale_state_that_fails(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shown locked, but the door is unlocked and does not move: two answers say
+    unlocked, the command waits for its timeout, warns and asks again, as any command
+    that is not confirmed. Before, it ended quietly, still showing locked."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=False, obeys=False))
+
+    await _lock(hass, "lock")
+    await advance(hass, freezer, 19.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK).state == "locking"
+    assert hass.states.get(STATUS).state == "off"
+    with caplog.at_level(logging.WARNING):
+        await advance(hass, freezer, 0.25, exact=True)
+    assert "Front Door: lock not confirmed within 20 s; asking for its state" in caplog.text
+    assert hass.states.get(LOCK).state == "unlocked"
+    apple.stop()
+
+
+async def test_command_on_a_stale_state_that_jams(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shown locked, but the door is unlocked and jams: the jam ends the command at
+    once, as before."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, True)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=False, jams=True))
+
+    with caplog.at_level(logging.WARNING):
+        await _lock(hass, "lock")
+        await advance(hass, freezer, 2)
+    assert hass.states.get(LOCK).state == "jammed"
+    assert hass.states.get(LOCK_CMD).state == "off"
+    assert "Front Door: jammed while locking; command ended" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        await advance(hass, freezer, 25)
+    assert _warnings(caplog) == []
+    assert hass.states.get(LOCK).state == "jammed"
+    apple.stop()
+
+
+async def test_command_replacing_another_waits_as_before(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A command that replaces a pending one is not ended early, even when the lock
+    shows its target state: the first may have moved the door already. It asks for
+    nothing and ends at its timeout."""
+    await setup_entry(hass, lock_subentry("Front Door"))
+    await _switch(hass, STATUS, False)
+    await advance(hass, freezer, 1)
+    apple = FakeApple(hass, FakeLock("front_door", locked=False, obeys=False))
+
+    await _lock(hass, "lock")
+    await advance(hass, freezer, 1)
+    await _lock(hass, "unlock")
+    await advance(hass, freezer, 19.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK).state == "unlocking"
+    await advance(hass, freezer, 0.25, exact=True)
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert _state_requests(apple) == 0
     apple.stop()
 
 
@@ -469,6 +624,29 @@ async def test_adopted_helpers(hass: HomeAssistant, freezer: FrozenDateTimeFacto
 
     # The template lock's way still works: turning the helper on directly.
     await _switch(hass, ADOPTED["lock_entity"], True)
+    assert hass.states.get(LOCK).state == "locked"
+    assert hass.states.get(ADOPTED["lock_entity"]).state == "off"
+    apple.stop()
+
+
+async def test_adopted_status_already_in_state(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """With an adopted status helper, an answer that agrees changes no helper, and still
+    ends a command whose target state was shown."""
+    await async_setup_component(hass, "input_boolean", HELPERS)
+    await setup_entry(hass, lock_subentry("Front Door", **ADOPTED))
+    await _switch(hass, ADOPTED["status_entity"], True)
+    apple = FakeApple(hass, FakeLock("front_door", locked=True))
+    apple.use_helpers(
+        "front_door", ADOPTED["status_entity"], ADOPTED["lock_entity"], ADOPTED["unlock_entity"]
+    )
+
+    await _lock(hass, "lock")
+    assert hass.states.get(ADOPTED["lock_entity"]).state == "on"
+    await advance(hass, freezer, 5.75, step=0.25, exact=True)
+    assert hass.states.get(LOCK).state == "locking"
+    await advance(hass, freezer, 0.25, exact=True)
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(ADOPTED["lock_entity"]).state == "off"
     apple.stop()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import TYPE_CHECKING
 
@@ -25,6 +25,7 @@ from .const import (
     CONF_STATUS_ENTITY,
     CONF_UNLOCK_ENTITY,
     CONFIRM_ASKS,
+    CONFIRMED_END_AFTER,
     ENTITY_PREFIX,
     KEY_LEAD,
     MISSES_UNAVAILABLE,
@@ -102,6 +103,15 @@ class SyncedLock:
         )
         # Set while the integration turns one of its own command switches on.
         self._turning_on = False
+        # For a command whose target state the lock showed when it began: when it may end
+        # once it is confirmed, and the timer that ends it then.
+        self._end_not_before: datetime | None = None
+        self._confirmed_timer: CALLBACK_TYPE | None = None
+        self._confirmed_job = HassJob(
+            self._on_confirmed_end,
+            f"homekit_lock_sync {self.key} confirmed end",
+            cancel_on_shutdown=True,
+        )
         self.state_misses = 0
         self.answered_since_start = False
         self.battery: int | None = None
@@ -209,6 +219,7 @@ class SyncedLock:
         """Stop timers and listeners."""
         self._cancel_command_timer()
         self._cancel_lead_timer()
+        self._cancel_confirmed_timer()
         self._cancel_settle_timer()
         while self._unsubs:
             self._unsubs.pop()()
@@ -300,7 +311,7 @@ class SyncedLock:
         elif newly_jammed:
             _LOGGER.warning("%s: jammed", self.name)
         elif self.pending is not None and self._reached(self.pending):
-            self._end(self.pending)
+            self._end_reached(self.pending)
         if newly_unknown:
             _LOGGER.info("%s: unknown", self.name)
         self.notify()
@@ -386,13 +397,26 @@ class SyncedLock:
 
     @callback
     def _begin(self, command: Command) -> None:
-        """Start following command, in place of any other."""
+        """Start following command, in place of any other.
+
+        A command whose target state the lock already shows, with no other command
+        pending, goes to Apple all the same, since what the lock shows may be stale; and
+        the lock's state is asked for, so an answer that agrees can end it without
+        waiting for the timeout.
+        """
+        fresh = self.pending is None
         self.pending = command
         self._cancel_command_timer()
         self._cancel_lead_timer()
+        self._cancel_confirmed_timer()
+        self._end_not_before = None
         self._command_timer = async_call_later(
             self.hub.hass, self.hub.command_timeout, self._command_timeout_job
         )
+        if fresh and self._reached(command):
+            self._end_not_before = dt_util.utcnow() + CONFIRMED_END_AFTER
+            _LOGGER.debug("%s: already shown %sed; asking for its state", self.name, command)
+            self.hub.async_request(self, RequestKind.STATE)
         self.notify()
 
     @callback
@@ -429,11 +453,38 @@ class SyncedLock:
         return not report.jammed and self.is_locked is (command is Command.LOCK)
 
     @callback
+    def _end_reached(self, command: Command) -> None:
+        """The lock shows command's target state. End the command, or, for one that began
+        with that state shown, end it CONFIRMED_END_AFTER after it began if that is
+        later."""
+        if self._end_not_before is not None:
+            wait = self._end_not_before - dt_util.utcnow()
+            if wait > timedelta(0):
+                if self._confirmed_timer is None:
+                    self._confirmed_timer = async_call_later(
+                        self.hub.hass, wait, self._confirmed_job
+                    )
+                return
+            _LOGGER.debug("%s: %s confirmed", self.name, command)
+        self._end(command)
+
+    @callback
+    def _on_confirmed_end(self, _now: datetime) -> None:
+        self._confirmed_timer = None
+        command = self.pending
+        if command is not None and self._reached(command):
+            _LOGGER.debug("%s: %s confirmed", self.name, command)
+            self._end(command)
+            self.notify()
+
+    @callback
     def _end(self, command: Command) -> None:
         """End a pending command before its timeout."""
         self.pending = None
+        self._end_not_before = None
         self._cancel_command_timer()
         self._cancel_lead_timer()
+        self._cancel_confirmed_timer()
         self._release_key()
         self.hub.create_task(self._command_point(command).async_set(False))
 
@@ -444,7 +495,9 @@ class SyncedLock:
         if command is None:
             return
         self.pending = None
+        self._end_not_before = None
         self._cancel_lead_timer()
+        self._cancel_confirmed_timer()
         self._release_key()
         self.hub.create_task(self._command_point(command).async_set(False))
         if self._reached(command):
@@ -466,6 +519,12 @@ class SyncedLock:
         if self._command_timer is not None:
             self._command_timer()
             self._command_timer = None
+
+    @callback
+    def _cancel_confirmed_timer(self) -> None:
+        if self._confirmed_timer is not None:
+            self._confirmed_timer()
+            self._confirmed_timer = None
 
     @callback
     def _cancel_lead_timer(self) -> None:
@@ -563,6 +622,13 @@ class SyncedLock:
         else:
             # An adopted status helper: locked or not locked; its listener shows it.
             self.hub.create_task(self.status.async_set(locked))
+            # A helper that does not change does not run its listener.
+            if (
+                self.pending is not None
+                and self.status.is_on is locked
+                and self._reached(self.pending)
+            ):
+                self._end_reached(self.pending)
         if first:
             self.hub.async_request(self, RequestKind.BATTERY)
         self.notify()

@@ -137,3 +137,8 @@ KEY_VALUES: Final = {Command.LOCK: 37, Command.UNLOCK: 73}
 # EVENT_COALESCE_TIME_WINDOW), so after this long the key has gone out in an earlier
 # batch than the switch.
 KEY_LEAD: Final = timedelta(seconds=0.75)
+# A command whose target state the lock already shows asks for the lock's state, and an
+# answer that agrees ends it, but not sooner than this after it began: by then the home
+# hub has had the key and the switch, which the command clears when it ends. In a trial
+# the key was held 4.7 to 6.7 s after the switch turned on, always in time.
+CONFIRMED_END_AFTER: Final = timedelta(seconds=6)
