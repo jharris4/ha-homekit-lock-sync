@@ -167,7 +167,7 @@ Per lock with its own status (20 rules, 6 scenes):
 
 A lock with an adopted status has only the two state rules (`== locked` and `!= locked`) and the ten battery rules; its existing Home-app automations do the rest.
 
-Bridged accessories are found by their HomeKit serial number, which HomeKit Bridge sets to the entity id, so a duplicate name or a rename in the Home app does not matter. The lock itself is found by its name in Apple Home and its category, since a lock and a contact sensor can share a name. Accessories a Home Assistant bridge shares are left out there, since a bridge that includes the `lock` domain shares the integration's own lock entity back to Apple Home under the lock's name.
+Bridged accessories are found by their HomeKit serial number, which HomeKit Bridge sets to the entity id, so a duplicate name or a rename in the Home app does not matter. The lock itself is found by its HomeClaw id when the integration has stored one, and otherwise, or when the id is not in the home, by its name in Apple Home and its category, since a lock and a contact sensor can share a name. Accessories a Home Assistant bridge shares are left out there, since a bridge that includes the `lock` domain shares the integration's own lock entity back to Apple Home under the lock's name.
 
 The script is a dry run unless given `--apply`. It creates what is missing, brings existing scenes and rules up to date in place (keeping their ids), deletes prefixed items no longer wanted only with `--apply --delete`, never touches anything without the prefix, and afterwards checks that everything without the prefix is unchanged.
 
