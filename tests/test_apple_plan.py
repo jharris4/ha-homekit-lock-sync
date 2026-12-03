@@ -266,6 +266,95 @@ def test_plan_display_name_is_a_fallback() -> None:
     assert plan.errors == []
 
 
+def with_homeclaw_id(wanted_list: dict[str, Any], homeclaw_id: str) -> dict[str, Any]:
+    """The wanted list with the lock's HomeClaw id on every reference to the lock, as the
+    integration sends it for a lock picked in "Add lock"."""
+    refs = [a["accessory"] for s in wanted_list["scenes"] for a in s["actions"]]
+    for rule in wanted_list["rules"]:
+        refs.append(rule["trigger"]["accessory"])
+        refs.extend(c["accessory"] for c in rule["conditions"])
+    for ref in refs:
+        if ref["category"] == "lock":
+            ref["homeclaw_id"] = homeclaw_id
+    return wanted_list
+
+
+def _lock_ids(plan: hkls_apply.Plan) -> set[str]:
+    """The accessories the plan's rules use for the lock."""
+    return {
+        c["accessory_id"]
+        for rule in plan.create_rules
+        for c in [rule.trigger, *rule.conditions]
+        if c["accessory"] == "Front Door" and c["accessory_id"].startswith("L-")
+    }
+
+
+def test_plan_finds_the_lock_by_homeclaw_id() -> None:
+    """Two locks of one name in different rooms: the id decides, with no note."""
+    accessories = [*ACCESSORIES, accessory("L-FRONT-2", "Front Door", "lock", room="Garage")]
+    for homeclaw_id in ("L-FRONT", "L-FRONT-2"):
+        plan = make_plan(with_homeclaw_id(wanted(), homeclaw_id), accessories, [], [], Serials())
+        assert plan.errors == []
+        assert plan.notes == []
+        assert _lock_ids(plan) == {homeclaw_id}
+    # Without the id, as before.
+    assert make_plan(wanted(), accessories, [], [], Serials()).errors == [
+        '2 lock accessories named "Front Door" (rooms: Garage, Hall)'
+    ]
+
+
+def test_plan_homeclaw_id_survives_a_rename_in_apple_home() -> None:
+    """Renamed in the Home app: found by its id, with one note; the names stay."""
+    accessories = [dict(a) for a in ACCESSORIES]
+    next(a for a in accessories if a["id"] == "L-FRONT")["name"] = "Entry"
+    plan = make_plan(with_homeclaw_id(wanted(), "L-FRONT"), accessories, [], [], Serials())
+    assert plan.errors == []
+    assert _lock_ids(plan) == {"L-FRONT"}
+    assert plan.notes == [
+        (
+            'lock "Front Door" is named "Entry" in Apple Home now (found by its HomeClaw id); '
+            'rule and scene names keep "Front Door" until its name in Apple Home is changed in '
+            "its Reconfigure step"
+        )
+    ]
+    assert "Notes (the run goes on):" in hkls_apply.format_plan(plan)
+    # Without the id it is not found.
+    assert make_plan(wanted(), accessories, [], [], Serials()).errors == [
+        'no lock accessory named "Front Door"'
+    ]
+
+
+def test_plan_unknown_homeclaw_id_falls_back_to_the_name() -> None:
+    """An id not in the home (paired again, another Mac): found by name, with a note;
+    not found by name either, the usual problem."""
+    plan = make_plan(with_homeclaw_id(wanted(), "L-GONE"), ACCESSORIES, [], [], Serials())
+    assert plan.errors == []
+    assert _lock_ids(plan) == {"L-FRONT"}
+    assert plan.notes == [
+        (
+            'lock "Front Door": its HomeClaw id L-GONE is not in this home (paired again, or '
+            "another Mac), so it was found by name; save its Reconfigure step after this script "
+            "has sent the locks, to store the new id"
+        )
+    ]
+    accessories = [a for a in ACCESSORIES if a["id"] != "L-FRONT"]
+    plan = make_plan(with_homeclaw_id(wanted(), "L-GONE"), accessories, [], [], Serials())
+    assert plan.errors == ['no lock accessory named "Front Door"']
+    assert plan.notes == []
+
+
+def test_plan_homeclaw_id_of_something_else_is_refused() -> None:
+    """An id that is not a lock, or is a Home Assistant bridge's copy, stops the plan."""
+    for homeclaw_id, what in (
+        ("S-FRONT", '"Front Door", a sensor'),
+        ("L-BRIDGED", '"Shed Lock", shared by a Home Assistant bridge'),
+    ):
+        plan = make_plan(with_homeclaw_id(wanted(), homeclaw_id), ACCESSORIES, [], [], Serials())
+        assert plan.errors == [
+            f'the HomeClaw id {homeclaw_id} of lock "Front Door" is {what}, not the lock'
+        ]
+
+
 def test_plan_refuses_two_existing_with_one_name() -> None:
     automations = [
         {"id": "AU-1", "name": "zz HKLS Front Door locked"},
@@ -414,6 +503,21 @@ def test_apply_creates_scenes_then_rules_and_checks(tmp_path) -> None:
     assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
     assert "Nothing to change." in lines
     assert len(fake.writes()) == 24
+
+
+def test_apply_with_a_note_is_checked_in_full(tmp_path) -> None:
+    """A note is printed with the plan and is not counted as a rule whose trigger
+    HomeClaw does not show."""
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE])
+    next(a for a in fake.accessories if a["id"] == "L-FRONT")["name"] = "Entry"
+    lines: list[str] = []
+    args = _args(tmp_path, apply=True, wanted_list=with_homeclaw_id(wanted(), "L-FRONT"))
+    assert hkls_apply.run(args, HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert any("Notes (the run goes on):" in line for line in lines)
+    assert lines[-1] == (
+        "Checked: every wanted scene and rule exists once with the wanted content; "
+        "nothing without the prefix changed."
+    )
 
 
 def test_apply_reports_a_change_to_something_not_ours(tmp_path) -> None:

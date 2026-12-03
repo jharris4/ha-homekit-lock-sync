@@ -203,6 +203,8 @@ class Plan:
     errors: list[str] = field(default_factory=list)
     # What could not be checked; the run goes on.
     warnings: list[str] = field(default_factory=list)
+    # What was found other than asked, without harm; the run goes on.
+    notes: list[str] = field(default_factory=list)
     # Names of accessories by id, for printing what exists.
     names: dict[str, str] = field(default_factory=dict)
 
@@ -247,13 +249,19 @@ class AccessoryIndex:
     the Home app does not matter. `homeclaw-cli list` does not show serial numbers, so
     they are read with `get`, the accessories with the expected name first.
 
-    Any other reference (the lock itself) is found by Apple Home name and HomeKit
-    category. Names are not unique in a home (a lock and a contact sensor can both be
-    "Front Door"), so the category is part of the key. A name matches the accessory's
-    `name`; only if nothing matches is `display_name` (room and name) tried. The lock is
-    never shared by a Home Assistant bridge, so those accessories are left out: a bridge
-    that includes the `lock` domain shares the integration's own lock entity back to
-    Apple Home, under the lock's name.
+    A reference with a `homeclaw_id` (the lock itself, picked in "Add lock") is found by
+    that id, so a second lock of the same name or a rename in the Home app does not
+    matter. HomeKit gives each app on each Mac ids of its own, and a lock paired again
+    gets a new one, so an id not in the home is not an error: the lock is then found by
+    name, with a note.
+
+    Any other reference is found by Apple Home name and HomeKit category. Names are not
+    unique in a home (a lock and a contact sensor can both be "Front Door"), so the
+    category is part of the key. A name matches the accessory's `name`; only if nothing
+    matches is `display_name` (room and name) tried. The lock is never shared by a Home
+    Assistant bridge, so those accessories are left out: a bridge that includes the
+    `lock` domain shares the integration's own lock entity back to Apple Home, under the
+    lock's name.
     """
 
     def __init__(
@@ -262,6 +270,11 @@ class AccessoryIndex:
         self._accessories = accessories
         self._serial_of = serial_of
         self._serials: dict[str, str | None] = {}
+        self.notes: list[str] = []
+
+    def _note(self, note: str) -> None:
+        if note not in self.notes:
+            self.notes.append(note)
 
     def _serial(self, accessory: dict[str, Any]) -> str | None:
         accessory_id = accessory["id"]
@@ -276,7 +289,44 @@ class AccessoryIndex:
                 return self._by_serial(ref, errors)
             return self._by_name(ref, errors, self._accessories)
         own = [a for a in self._accessories if not from_home_assistant(a)]
+        if ref.get("homeclaw_id"):
+            return self._by_id(ref, errors, own)
         return self._by_name(ref, errors, own)
+
+    def _by_id(
+        self, ref: dict[str, str], errors: list[str], own: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        name, category, accessory_id = ref["name"], ref["category"], ref["homeclaw_id"]
+        found = next((a for a in self._accessories if a["id"] == accessory_id), None)
+        if found is None:
+            accessory = self._by_name(ref, errors, own)
+            if accessory is not None:
+                self._note(
+                    f'{category} "{name}": its HomeClaw id {accessory_id} is not in this home '
+                    "(paired again, or another Mac), so it was found by name; save its "
+                    "Reconfigure step after this script has sent the locks, to store the new id"
+                )
+            return accessory
+        if found.get("category") != category or from_home_assistant(found):
+            what = (
+                "shared by a Home Assistant bridge"
+                if from_home_assistant(found)
+                else f'a {found.get("category")}'
+            )
+            message = (
+                f'the HomeClaw id {accessory_id} of {category} "{name}" is "{found.get("name")}", '
+                f"{what}, not the {category}"
+            )
+            if message not in errors:
+                errors.append(message)
+            return None
+        if name not in (found.get("name"), found.get("display_name")):
+            self._note(
+                f'{category} "{name}" is named "{found.get("name")}" in Apple Home now (found by '
+                f'its HomeClaw id); rule and scene names keep "{name}" until its name in Apple '
+                "Home is changed in its Reconfigure step"
+            )
+        return found
 
     def _by_serial(self, ref: dict[str, str], errors: list[str]) -> dict[str, Any] | None:
         name, category, serial = ref["name"], ref["category"], ref["serial_number"]
@@ -489,6 +539,7 @@ def make_plan(
         if remove or add:
             plan.rewires.append(Rewire(name, rule_id, remove, rule["scene"], add))
 
+    plan.notes = index.notes
     plan.delete_rules = [
         {"name": name, "id": item["id"]}
         for name, item in sorted(have_rules.items())
@@ -565,6 +616,9 @@ def format_plan(plan: Plan) -> str:
         lines.append(f"  ~ {rewire.name}: scene was {was}; now {rewire.scene}")
     for item in plan.delete_rules:
         lines.append(f'  - {item["name"]} ({item["id"]})')
+    if plan.notes:
+        lines.append("Notes (the run goes on):")
+        lines.extend(f"  * {note}" for note in plan.notes)
     if plan.warnings:
         lines.append("Warnings (the run goes on):")
         lines.extend(f"  ? {warning}" for warning in plan.warnings)
