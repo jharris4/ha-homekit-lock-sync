@@ -219,6 +219,14 @@ python3.14 -m venv .venv
 .venv/bin/ruff check custom_components tests apple
 ```
 
+### Releasing
+
+Users get releases: the Marketplace offers the newest GitHub release, not the default branch. The Mac script is not installed by the Marketplace; users download it with the release (see [Getting the Mac script](#getting-the-mac-script)), so a change to the script needs a release too.
+
+1. A commit of its own, "Version x.y.z", that changes only `version` in `custom_components/homekit_lock_sync/manifest.json` and the version in the status line at the top of this README.
+2. A plain tag `x.y.z` (no `v`) on that commit, pushed.
+3. A GitHub release from that tag, titled `x.y.z`, with notes that say what changed for users and anything they must do, such as running the Mac script again.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
