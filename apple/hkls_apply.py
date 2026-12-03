@@ -1241,6 +1241,11 @@ def check_after(
     return problems, again.warnings
 
 
+def counted(number: int, noun: str) -> str:
+    """A count with its noun: "1 scene", "2 scenes"."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = print) -> int:
     if args.show_locks:
         locks = gather_locks(hc, args.homekit_store, out)
@@ -1312,10 +1317,15 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
         )
     out(line)
 
-    if not args.apply:
-        out("Dry run: nothing changed. Run again with --apply to make the changes.")
-        return 0
     unwanted = bool(plan.delete_rules or plan.delete_scenes)
+    if not args.apply:
+        also = (
+            ", and with --apply --delete to also remove what is no longer wanted"
+            if unwanted
+            else ""
+        )
+        out(f"Dry run: nothing changed. Run again with --apply to make the changes{also}.")
+        return 0
     if not (plan.has_changes or (args.delete and unwanted)):
         hint = " Add --delete to remove what is no longer wanted." if unwanted else ""
         out("Nothing to change." + hint)
@@ -1343,6 +1353,17 @@ def run(args: argparse.Namespace, hc: HomeClaw, out: Callable[[str], None] = pri
         f"Checked: every wanted scene and rule exists once with the wanted content{except_}; "
         "nothing without the prefix changed."
     )
+    if unwanted and not args.delete:
+        left = [
+            counted(len(items), kind)
+            for items, kind in ((plan.delete_scenes, "scene"), (plan.delete_rules, "rule"))
+            if items
+        ]
+        one = len(plan.delete_scenes) + len(plan.delete_rules) == 1
+        out(
+            f"Left in place: {' and '.join(left)} no longer wanted. "
+            f"Run again with --apply --delete to remove {'it' if one else 'them'}."
+        )
     return 0
 
 

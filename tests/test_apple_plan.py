@@ -720,6 +720,17 @@ def test_delete_only_with_delete(tmp_path) -> None:
     lines: list[str] = []
     assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
     assert "AU-OLD" in {a["id"] for a in fake.automations}
+    # After the check, what was left is named, with the way to remove it.
+    assert lines[-2].startswith("Checked: every wanted scene and rule exists once")
+    assert lines[-1] == (
+        "Left in place: 1 scene and 1 rule no longer wanted. "
+        "Run again with --apply --delete to remove them."
+    )
+
+    # With nothing else to change, the hint stays as it was.
+    lines.clear()
+    assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert lines[-1] == "Nothing to change. Add --delete to remove what is no longer wanted."
 
     lines.clear()
     args = _args(tmp_path, apply=True, delete=True)
@@ -729,6 +740,41 @@ def test_delete_only_with_delete(tmp_path) -> None:
     assert ["automations", "delete", "AU-OLD"] in fake.commands
     assert ["delete-scene", "SC-OLD"] in fake.commands
     assert "AU-OTHER" in {a["id"] for a in fake.automations}
+    assert not any(line.startswith("Left in place") for line in lines)
+
+
+def test_dry_run_names_delete_only_when_something_is_unwanted(tmp_path) -> None:
+    old = {"id": "AU-OLD", "name": "zz HKLS Old Door locked", "enabled": True}
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE, old])
+    lines: list[str] = []
+    assert hkls_apply.run(_args(tmp_path), HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert lines[-1] == (
+        "Dry run: nothing changed. Run again with --apply to make the changes, and with "
+        "--apply --delete to also remove what is no longer wanted."
+    )
+    assert fake.writes() == []
+
+
+def test_left_in_place_counts_in_the_singular_and_plural(tmp_path) -> None:
+    old_rule = {"id": "AU-OLD", "name": "zz HKLS Old Door locked", "enabled": True}
+    fake = FakeHomeClaw([OTHER_SCENE], [OTHER_RULE, old_rule])
+    lines: list[str] = []
+    assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert lines[-1] == (
+        "Left in place: 1 rule no longer wanted. Run again with --apply --delete to remove it."
+    )
+
+    old_scenes = [
+        {"id": "SC-OLD-1", "name": "zz HKLS Old Door lock"},
+        {"id": "SC-OLD-2", "name": "zz HKLS Old Door unlock"},
+    ]
+    fake = FakeHomeClaw([OTHER_SCENE, *old_scenes], [OTHER_RULE])
+    lines.clear()
+    assert hkls_apply.run(_args(tmp_path, apply=True), HomeClaw(CLI, runner=fake), lines.append) == 0
+    assert lines[-1] == (
+        "Left in place: 2 scenes no longer wanted. Run again with --apply --delete to remove them."
+    )
+    assert {"SC-OLD-1", "SC-OLD-2"} <= {s["id"] for s in fake.scenes}
 
 
 def test_home_option_is_passed(tmp_path) -> None:

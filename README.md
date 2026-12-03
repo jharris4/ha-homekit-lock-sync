@@ -112,7 +112,7 @@ With git instead: `git clone https://github.com/jharris4/ha-homekit-lock-sync.gi
    python3 apple/hkls_apply.py --apply    # creates what is missing and updates what differs
    ```
 
-   It only ever touches scenes and rules whose name starts with `zz HKLS `. If HomeClaw shows a rule with no trigger, the script warns and carries on; HomeClaw on one Mac can miss the trigger of a rule the home hub still runs.
+   It only ever touches scenes and rules whose name starts with `zz HKLS `. Those no longer wanted, after a lock is changed or removed, are listed with `-` and deleted only with `--apply --delete`. If HomeClaw shows a rule with no trigger, the script warns and carries on; HomeClaw on one Mac can miss the trigger of a rule the home hub still runs.
 
 9. In the Home app, turn off "Show in Home View" for every `zz HKLS` scene: twelve shared ones, plus `zz HKLS jammed` and `zz HKLS unknown` when any lock does not use an existing status helper, plus six for each lock that does not use existing helpers. Two of those six, `zz HKLS <lock> lock` and `… unlock`, lock and unlock the door when run, and tapping a scene's tile runs it, so do not tap those. This cannot be scripted: HomeKit gives other apps no access to that setting. It is done once for the whole home: a scene hidden by one person is hidden for everyone who shares the home. To check, look at the Home tab's main view; the Home app's Scenes page still lists hidden scenes.
 
@@ -147,6 +147,8 @@ Requirements:
 3. Reload the Home Assistant page with a hard refresh (Cmd-Shift-R or Ctrl-Shift-R), or restart the companion app. The browser keeps the integration's form text from before the update, so until then a new form step shows raw field names (such as `apple_lock`) and no title or description.
 
 Adding a lock later is steps 5 to 9 again, plus picking its new entities in the bridge's options if the bridge was set up in the UI.
+
+Changing a lock's name in Apple Home, or the helpers it adopts, in its "Reconfigure" step (on HomeKit Lock Sync's page under Settings → Devices & services) changes what the Apple side needs. Run the script afterwards. Rule and scene names hold the lock's name in Apple Home, so after a change of that name the script creates a new set and lists the old one as no longer wanted. The old rules keep running, and answer requests beside the new ones, until you delete them with `python3 apple/hkls_apply.py --apply --delete`. Then hide the new scenes (step 9). If you rename a lock in the Home app, change its name in "Reconfigure" too: the script finds the lock by that name.
 
 A lock added before the reachability check existed gets it through its "Reconfigure" step: run the script once (step 5) so the device ids are sent, then reconfigure the lock and confirm the preselected lock on the Thread network. Each change reloads the entry.
 
