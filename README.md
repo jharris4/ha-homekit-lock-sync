@@ -81,6 +81,8 @@ python3.14 -m venv .venv
 >
 > The Apple-facing entities are hidden in Home Assistant, and HomeKit Bridge shares a hidden entity only when its filter names it, by entity id or by glob. A bridge that shares whole domains (`include_domains` in YAML; in the UI, exclude mode, or include mode with no switch or light picked) does not share them.
 >
+> Keep the lock entity itself, `lock.<door>_lock`, out of HomeKit Bridge. Unlike the Apple-facing entities it is not hidden. Shared with Apple Home, it shows up there as a second lock for the door, which moves the real one through Home Assistant: one more way to unlock the door. A bridge in YAML shares it when its filter includes the `lock` domain or when it has no filter; leave `lock` out of its `include_domains`, or add each `lock.<door>_lock` to its `exclude_entities`. A bridge set up in the UI does not share locks itself, but setting one up with the lock domain picked adds a separate HomeKit Bridge entry for each lock that exists then. Do not pair the one for this integration's lock with Apple Home; delete it under Settings → Devices & services → HomeKit Bridge.
+>
 > Put them on the same bridge as the lock's existing helpers, if you adopt any. HomeKit Bridge picks up new entities only when it starts, so restart Home Assistant (or reload the bridge) after adding a lock.
 
 1. Install the integration, in one of two ways:
