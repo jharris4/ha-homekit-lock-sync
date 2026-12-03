@@ -4,7 +4,7 @@ A Home Assistant custom integration for HomeKit locks that stay paired to Apple 
 
 What you get for each lock in Home Assistant: a lock entity that locks and unlocks the door and shows locked, unlocked, jammed and unknown; a battery sensor in ten-point bands; a reachability sensor over Thread; and, shared by all locks, a link sensor that shows whether the Apple side is answering.
 
-Status: version 0.2.4. In daily use on three Schlage Encode Plus locks since November 2026. Not tested with other locks. This integration locks and unlocks doors: use it at your own risk, and read [Security](#security) and [Limitations](#limitations) first. How it works inside is in [docs/how-it-works.md](docs/how-it-works.md).
+Status: version 0.2.5. In daily use on three Schlage Encode Plus locks since November 2026. Not tested with other locks. This integration locks and unlocks doors: use it at your own risk, and read [Security](#security) and [Limitations](#limitations) first. How it works inside is in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Why not something simpler
 
