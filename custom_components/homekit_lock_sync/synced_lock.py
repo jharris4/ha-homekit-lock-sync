@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
@@ -28,6 +28,7 @@ from .const import (
     CONFIRMED_END_AFTER,
     ENTITY_PREFIX,
     KEY_LEAD,
+    MISSED_REPORTS_WARN,
     MISSES_UNAVAILABLE,
     SETTLE_TIME,
     AppleState,
@@ -137,6 +138,20 @@ class SyncedLock:
         self._doubt: AppleState | None = None
         # How often in a row the lock has been asked again at once for that second one.
         self._asked_again = 0
+        # Changes in a row that reached Home Assistant only as a correction by a state
+        # answer, with no report from Apple between them; kept across restarts.
+        self.missed_reports = 0
+        # The last report from Apple that changed what the lock shows; kept across
+        # restarts.
+        self.last_report_at: datetime | None = None
+        # Set while reports may have been lost for a reason other than a home hub that
+        # stopped getting the lock's notifications (Home Assistant not running, the link
+        # down, the lock unavailable or unreachable): the next correction is not
+        # counted. Cleared by the next answer the lock takes while it is reachable.
+        self._reports_may_be_lost = True
+        # For an adopted status helper: the value a state answer is writing to it, so
+        # the helper's change to that value is not taken for a report from Apple.
+        self._own_write: bool | None = None
 
     # --- Points -------------------------------------------------------------------------
 
@@ -277,7 +292,13 @@ class SyncedLock:
         if self._writing:
             return
         if not self.settles:
-            self._take(self._read())
+            report = self._read()
+            # The helper changing to the value a state answer wrote is that write, not a
+            # report from Apple.
+            own = self._own_write is not None and report.locked is self._own_write
+            if own:
+                self._own_write = None
+            self._take(report, from_apple=not own)
             return
         self._cancel_settle_timer()
         self._settle_timer = async_call_later(self.hub.hass, SETTLE_TIME, self._settle_job)
@@ -285,7 +306,7 @@ class SyncedLock:
     @callback
     def _on_settled(self, _now: datetime) -> None:
         self._settle_timer = None
-        self._take(self._read())
+        self._take(self._read(), from_apple=True)
 
     @callback
     def _cancel_settle_timer(self) -> None:
@@ -294,9 +315,20 @@ class SyncedLock:
             self._settle_timer = None
 
     @callback
-    def _take(self, report: Report) -> None:
-        """Act on a new report and show it."""
+    def _take(self, report: Report, from_apple: bool) -> None:
+        """Act on a new report and show it. from_apple: written by Apple (or anything but
+        this integration), not by a state answer."""
         old, self._settled = self._settled, report
+        # A report is a change from one state to another. An adopted helper that turns
+        # unavailable, or comes back, says nothing about Apple.
+        if (
+            from_apple
+            and old is not None
+            and report != old
+            and old.locked is not None
+            and report.locked is not None
+        ):
+            self._note_report()
         # What the lock shows is settled anew, so a state answer waiting for its second
         # one starts over.
         self._doubt = None
@@ -315,6 +347,77 @@ class SyncedLock:
         if newly_unknown:
             _LOGGER.info("%s: unknown", self.name)
         self.notify()
+
+    # --- Missed reports -------------------------------------------------------------------
+
+    @property
+    def reports_late(self) -> bool:
+        """True while the lock's last MISSED_REPORTS_WARN changes or more reached Home
+        Assistant only as corrections by a state answer."""
+        return self.missed_reports >= MISSED_REPORTS_WARN
+
+    @callback
+    def reports_may_be_lost(self) -> None:
+        """Reports may be lost now for a reason other than a home hub: do not count the
+        next correction."""
+        self._reports_may_be_lost = True
+
+    @callback
+    def _note_report(self) -> None:
+        """A change reached Home Assistant as a report from Apple."""
+        was_late = self.reports_late
+        self.last_report_at = dt_util.utcnow()
+        self.missed_reports = 0
+        if was_late:
+            _LOGGER.info("%s: a change arrived as a report again", self.name)
+            self.hub.async_reports_on_time(self)
+        self.hub.async_reports_changed()
+
+    @callback
+    def _note_correction(self, counted: bool) -> None:
+        """A state answer the lock takes changes what it shows: the change's report was
+        missed."""
+        if not counted:
+            _LOGGER.debug(
+                "%s: corrected by a state answer; not counted, reports may have been lost",
+                self.name,
+            )
+            return
+        self.missed_reports += 1
+        _LOGGER.debug(
+            "%s: corrected by a state answer; %s in a row", self.name, self.missed_reports
+        )
+        if self.missed_reports == MISSED_REPORTS_WARN:
+            _LOGGER.warning(
+                "%s: its last %s changes reached Home Assistant only through state requests,"
+                " not as reports from Apple Home; a home hub may have stopped getting the"
+                " lock's notifications",
+                self.name,
+                MISSED_REPORTS_WARN,
+            )
+            self.hub.async_reports_late(self)
+        self.hub.async_reports_changed()
+
+    def stored_reports(self) -> dict[str, Any] | None:
+        """What is kept across restarts; None when there is nothing to keep."""
+        if not self.missed_reports and self.last_report_at is None:
+            return None
+        return {
+            "missed_reports": self.missed_reports,
+            "last_report_at": (
+                self.last_report_at.isoformat() if self.last_report_at is not None else None
+            ),
+        }
+
+    @callback
+    def restore_reports(self, stored: dict[str, Any]) -> None:
+        """Take up what was kept."""
+        try:
+            self.missed_reports = max(0, int(stored.get("missed_reports") or 0))
+        except (TypeError, ValueError):
+            self.missed_reports = 0
+        at = stored.get("last_report_at")
+        self.last_report_at = dt_util.parse_datetime(at) if isinstance(at, str) else None
 
     # --- What the entities show ---------------------------------------------------------
 
@@ -601,6 +704,16 @@ class SyncedLock:
             return True
         self._doubt = None
         self._asked_again = 0
+        # An answer that changes what the lock shows is a correction: the change's report
+        # never came. Counted unless reports may have been lost for another reason. A
+        # lock that showed no state (a new one, or an adopted helper that is unavailable
+        # or gone) had no report to miss.
+        if self.report.locked is not None and self._report_for(state) != self.report:
+            self._note_correction(counted=not self._reports_may_be_lost)
+        # While the lock is unreachable a home hub answers from the state it holds, so
+        # an answer then says nothing about the reports to come when the lock is back.
+        if not self.unreachable:
+            self._reports_may_be_lost = False
         if self.state_misses >= MISSES_UNAVAILABLE:
             _LOGGER.info("%s: answering again", self.name)
         self.state_misses = 0
@@ -618,10 +731,12 @@ class SyncedLock:
                 self.unknown.set(state is AppleState.UNKNOWN)
             finally:
                 self._writing = False
-            self._take(self._read())
+            self._take(self._read(), from_apple=False)
         else:
-            # An adopted status helper: locked or not locked; its listener shows it.
-            self.hub.create_task(self.status.async_set(locked))
+            # An adopted status helper: locked or not locked; its listener shows it, and
+            # knows the change for this write.
+            self._own_write = locked if self.status.is_on is not locked else None
+            self.hub.create_task(self._async_write_status(locked))
             # A helper that does not change does not run its listener.
             if (
                 self.pending is not None
@@ -633,6 +748,16 @@ class SyncedLock:
             self.hub.async_request(self, RequestKind.BATTERY)
         self.notify()
         return False
+
+    async def _async_write_status(self, locked: bool) -> None:
+        """Write an adopted status helper for a state answer. A write that fails changes
+        nothing, so the helper's next change to that value is not this write."""
+        try:
+            await self.status.async_set(locked)
+        except Exception as err:  # noqa: BLE001
+            # An adopted switch can belong to any integration, so anything can be raised.
+            self._own_write = None
+            _LOGGER.warning("%s: the status helper could not be written: %r", self.name, err)
 
     @callback
     def apply_battery_answer(self, band: int) -> None:
@@ -654,6 +779,9 @@ class SyncedLock:
             return False
         self.state_misses += 1
         if self.state_misses == MISSES_UNAVAILABLE:
+            # Unanswered requests may mean no home hub ran the lock's rules, reports
+            # included.
+            self.reports_may_be_lost()
             _LOGGER.warning(
                 "%s: %s state requests in a row not answered; unavailable",
                 self.name,

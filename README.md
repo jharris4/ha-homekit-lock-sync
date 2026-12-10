@@ -2,7 +2,7 @@
 
 A Home Assistant custom integration for HomeKit locks that stay paired to Apple Home, tested with the Schlage Encode Plus (which needs Apple Home for Home Key). Home Assistant reaches them through entities shared over HomeKit Bridge, and rules on the Apple side copy state across. The integration (`homekit_lock_sync`) creates those entities and polls the Apple side one lock at a time for state and battery; a script on the Mac creates the Apple Home scenes and rules through [HomeClaw](https://github.com/omarshahine/HomeClaw).
 
-What you get for each lock in Home Assistant: a lock entity that locks and unlocks the door and shows locked, unlocked, jammed and unknown; a battery sensor in ten-point bands; a reachability sensor over Thread; and, shared by all locks, a link sensor that shows whether the Apple side is answering.
+What you get for each lock in Home Assistant: a lock entity that locks and unlocks the door and shows locked, unlocked, jammed and unknown; a battery sensor in ten-point bands; a reachability sensor over Thread; a sensor that turns on when the lock's changes keep reaching Home Assistant late (see [Troubleshooting](#troubleshooting)); and, shared by all locks, a link sensor that shows whether the Apple side is answering.
 
 Status: version 0.2.6. In daily use on three Schlage Encode Plus locks since November 2026. Not tested with other locks. This integration locks and unlocks doors: use it at your own risk, and read [Security](#security) and [Limitations](#limitations) first. How it works inside is in [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -223,7 +223,7 @@ This integration adds ways to lock and unlock a door that Apple Home does not ha
 ## Limitations
 
 - **Battery is banded.** Apple Home rules can only write fixed values, so the battery sensor reports the top of a ten-point band (a fresh battery reads 100), with the range in its `range` attribute.
-- **State is polled, not only pushed.** Changes reach Home Assistant at once through Apple Home rules; on top of that, each lock's state is requested every 15 minutes (an option), starting 90 s after Home Assistant starts, to correct anything missed. Battery is requested every 6 hours (an option). A request changes what a lock shows only once two answers in a row say the same, so such a correction takes a second request, a few seconds later.
+- **State is polled, not only pushed.** Changes reach Home Assistant at once through Apple Home rules; on top of that, each lock's state is requested every 15 minutes (an option), starting 90 s after Home Assistant starts, to correct anything missed. Battery is requested every 6 hours (an option). A request changes what a lock shows only once two answers in a row say the same, so such a correction takes a second request, a few seconds later. When a lock's changes keep arriving only through these requests, a repair says so (see [Troubleshooting](#troubleshooting)).
 - **Without the reachability check, a dead lock looks alive.** The home hubs answer a state request from the state they hold, even for a lock with its batteries out. Only the ping over Thread notices a lock that has gone silent.
 - **The reachability check needs one reply before it watches a lock, and a single lock cannot be told from the route.** A lock that has never answered a ping is never made unavailable by the check; a repair says so. A single lock that has answered and then stops goes unavailable whether the lock went silent or Home Assistant's route into Thread did (see [Reachability over Thread](#reachability-over-thread)).
 - **A command starts 0.75 s late.** Home Assistant sets the lock's key first and turns the command switch on 0.75 s later, so that Apple Home has the key before the switch.
@@ -243,6 +243,7 @@ Log lines are quoted as Home Assistant writes them; `<name>` is the lock's name 
 - **Every lock unavailable, and the link sensor (`binary_sensor.homekit_lock_sync_link`) off.** The log says "No lock has answered 2 state requests in a row; link down". Apple Home is not answering: HomeKit Bridge does not share the Apple-facing entities (see the box at the top of [Setting up](#setting-up)), the script has not been run with `--apply`, or no home hub is running rules. Check that the accessories are in Apple Home, run the script's dry run (it lists what is missing), and check in the Home app that a home hub is connected.
 - **One lock unavailable, with its reachability sensor off.** The log says "<name>: no reply to a ping in 2 checks in a row; unreachable, so the lock is unavailable". The lock has gone off the Thread network (batteries, range), or, with a single lock, Home Assistant's route into Thread is down (see [Reachability over Thread](#reachability-over-thread)). It comes back at the first reply.
 - **One lock unavailable, with its reachability sensor on or not there.** The log says "<name>: 2 state requests in a row not answered; unavailable". That lock's rules are missing or out of date, usually because the script has not been run since the lock was added or changed. Run the dry run, then `--apply`.
+- **A repair "<name> Lock's changes are arriving late", and `binary_sensor.<door>_lock_reports_late` on.** The log says "<name>: its last 3 changes reached Home Assistant only through state requests, not as reports from Apple Home; a home hub may have stopped getting the lock's notifications". The Apple Home rules that report each change run on the home hub, and that hub has stopped getting the lock's notifications. The state requests still correct the lock, up to one state interval (15 minutes) late, and the Home app shows an old state while it is open, and the new one only when it is opened again. Restart the home hub shown as Connected in the Home app (Home Settings → Home Hubs & Bridges; it is the preferred hub, if one is set), then lock or unlock the door to check. If that does not help, restart the other home hubs one at a time. Taking the lock's batteries out may not help. The repair goes and the sensor turns off at the next change that arrives as a report ("<name>: a change arrived as a report again"). A change missed while Home Assistant was not running, while the link was down, or while the lock was unavailable or unreachable is not counted. The count is kept across restarts.
 - **A repair "<name> Lock has never answered a ping".** Home Assistant has no route into the Thread network, or does not see the lock's record. See [Reachability over Thread](#reachability-over-thread), or choose "No reachability check" in the lock's "Reconfigure" step.
 - **A reachability sensor unavailable.** No ping could be sent ("No ping could be sent to …" or "No ICMP socket can be opened …" in the log), no record with the lock's device id has been seen yet, so there is no address to ping, or no lock answered and the route is blamed ("None of the … locks answered a ping; Home Assistant's route to Thread may be down"). See the requirements under [Reachability over Thread](#reachability-over-thread).
 - **Lock or unlock ends with "<name>: lock not confirmed within 20 s; asking for its state"** (or `unlock`). The door did not move, or its report did not come back. Usually the command rule is missing (the script not run since the lock was added or the integration updated), or the lock's key dimmer `light.hkls_<door>_command_key` is not shared (with a bridge set up in the UI, it has to be picked by hand).
@@ -251,6 +252,27 @@ Log lines are quoted as Home Assistant writes them; `<name>` is the lock's name 
 - **The script stops with `2 lock accessories named "…"`.** Two locks in Apple Home have that name, and the integration has no HomeClaw id for the lock. Rename one of them in the Home app, or remove the lock and add it again by picking it in "Add lock", which stores its id.
 - **The script stops with "Home Assistant refused the token".** The token is wrong, or its user is not an administrator (step 5).
 - **"Add lock" offers no list, only the form.** The script has not sent the locks, or every lock it sent is added already. Run step 5.
+
+To be told when a lock's changes start arriving late, an automation like this sends a notification. List each lock's sensor, `<door>` being the key in the lock's entity ids. With `from: "off"` it does not fire again when the integration reloads while a lock is late:
+
+```yaml
+automation:
+  - alias: "Lock changes arriving late"
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.<door>_lock_reports_late
+          - binary_sensor.<door>_lock_reports_late
+        from: "off"
+        to: "on"
+    actions:
+      - action: notify.notify
+        data:
+          title: "{{ trigger.to_state.name }}"
+          message: >-
+            Its changes reach Home Assistant only through state requests. Restart the
+            home hub shown as Connected in the Home app.
+```
 
 To report a problem, open an issue and attach the integration's diagnostics: in Settings → Devices & services → HomeKit Lock Sync, the entry's ⋮ menu, Download diagnostics. The file names no lock, room or home: locks are "lock 1", "lock 2" in the order they were added, and device ids, addresses and rooms are redacted. Home Assistant adds its own version, time zone and the custom integrations installed.
 

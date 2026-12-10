@@ -1,5 +1,6 @@
-"""The link (on while the Apple side answers requests) and each lock's reachability over
-Thread (on while the lock answers pings)."""
+"""The link (on while the Apple side answers requests), each lock's reachability over
+Thread (on while the lock answers pings) and whether each lock's reports arrive late (on
+while its changes reach Home Assistant only through state requests)."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ async def async_setup_entry(
     async_add_entities([LinkSensor(hub)])
     registry = er.async_get(hass)
     for lock in hub.locks.values():
+        async_add_entities([ReportsLateSensor(lock)], config_subentry_id=lock.subentry_id)
         if lock.reach is not None:
             async_add_entities([ReachableSensor(lock)], config_subentry_id=lock.subentry_id)
         elif entity_id := registry.async_get_entity_id(
@@ -107,4 +109,36 @@ class ReachableSensor(BinarySensorEntity):
             "ever_replied": reach.replied,
             "last_reply": reach.last_reply.isoformat() if reach.last_reply else None,
             "failed_checks": reach.failed_checks,
+        }
+
+
+class ReportsLateSensor(BinarySensorEntity):
+    """On while the lock's last MISSED_REPORTS_WARN changes or more reached Home Assistant
+    only as corrections by a state answer, with no report from Apple between them: the
+    same moments its repair is raised and deleted. Kept across restarts."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = False
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, lock: SyncedLock) -> None:
+        self._lock = lock
+        self._attr_name = f"{lock.name} Lock reports late"
+        self._attr_unique_id = f"{lock.subentry_id}-reports_late"
+        self._attr_device_info = lock_device(lock)
+        self.entity_id = f"binary_sensor.{lock.key}_lock_reports_late"
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._lock.async_add_listener(self.async_write_ha_state))
+
+    @property
+    def is_on(self) -> bool:
+        return self._lock.reports_late
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        lock = self._lock
+        return {
+            "missed_reports": lock.missed_reports,
+            "last_report": lock.last_report_at.isoformat() if lock.last_report_at else None,
         }

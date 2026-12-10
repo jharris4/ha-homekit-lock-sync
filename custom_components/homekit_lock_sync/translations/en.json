@@ -99,6 +99,10 @@
     "never_replied": {
       "title": "{name} Lock has never answered a ping",
       "description": "The reachability check of {name} has not had a single reply from the lock. Until the lock answers once, the check cannot notice it going silent, and the lock stays available whatever the check finds.\n\nThe usual cause is that Home Assistant has no route into the lock's Thread network, or does not see the lock's record there. If the lock works from Home Assistant otherwise, either give Home Assistant that route, or choose \"No reachability check\" in the lock's Reconfigure step.\n\nThis goes away when the lock answers a ping."
+    },
+    "reports_missed": {
+      "title": "{name} Lock's changes are arriving late",
+      "description": "The last {count} times {name} Lock changed, Home Assistant learned of it only from its regular state request, up to one state interval late, and not from the Apple Home rule that reports each change as it happens. The usual cause is a home hub (Apple TV or HomePod) that has stopped getting this lock's notifications; the Home app then also shows an old state while it is open. Restart the home hub shown as Connected in the Home app (Home Settings → Home Hubs & Bridges; it is the preferred hub, if one is set), then lock or unlock the door to check. If that does not help, restart the other home hubs one at a time. Taking the lock's batteries out may not help.\n\nThis goes away when a change of the lock arrives as a report again."
     }
   },
   "exceptions": {

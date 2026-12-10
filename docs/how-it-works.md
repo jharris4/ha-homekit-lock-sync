@@ -28,6 +28,7 @@ Per lock, with `<door>` the key made from the lock's name when it is added (it c
 | `lock.<door>_lock` | The lock. |
 | `sensor.<door>_lock_battery` | Battery percent, the top of its band, with the range in the `range` attribute. |
 | `binary_sensor.<door>_lock_reachable` | Whether the lock answers pings over Thread. Only with a reachability check. |
+| `binary_sensor.<door>_lock_reports_late` | On while the lock's last 3 changes or more reached Home Assistant only through state requests (see [Missed reports](#missed-reports)). |
 | `switch.hkls_<door>_status` | Apple-facing. Apple sets it on when locked. |
 | `switch.hkls_<door>_jammed`, `switch.hkls_<door>_unknown` | Apple-facing. Apple sets one on when the lock reports jammed or unknown. |
 | `switch.hkls_<door>_lock`, `switch.hkls_<door>_unlock` | Apple-facing. Home Assistant turns one on to command the lock. |
@@ -149,6 +150,20 @@ An adopted command helper has no rule from the script and no key: it is turned o
 When a lock changes, an Apple Home rule on the lock's current state runs a scene that writes the status, jammed and unknown switches together. Apple writes them one at a time, in no promised order, so in between they can say something that is neither the old state nor the new one (jammed to locked can pass through unlocked). A lock with its own status therefore shows a change from Apple only once its three switches have been quiet for 1 s. Changes Home Assistant makes itself (a state answer, a restore at start) set all three before writing the lock once.
 
 At start, the switches are restored from Home Assistant's restore cache before any entity is added, so the lock never shows `unknown` for a moment at a restart or reload.
+
+### Missed reports
+
+The report rules run on the home hub. A hub can stop getting a lock's notifications while it still answers requests: the Home app then shows an old state while it is open, and Home Assistant learns of each change only from the next state request. Nothing else shows it, so `synced_lock.py` counts:
+
+- **A correction** is a state answer the lock takes (after the second answer that agrees) that changes what it shows. The change's report never came. A lock that showed no state (a new one, or an adopted status helper that is unavailable or gone) had no report to miss, so that answer is no correction. A command whose report never arrives ends in a state request at its timeout, and the correction that follows counts too.
+- **A report** is Apple writing the switches (or an adopted status helper) so that what the lock shows changes, once they have settled. Switches that settle back to what the lock showed are no report, and neither is an adopted helper that turns unavailable or comes back. For an adopted status helper, the integration notes the value a state answer writes to it, and the helper's change to that value is the integration's own write, not a report; a write that fails drops the note.
+- **The run** is the number of corrections since the last report. A report sets it back to 0 and is the lock's last report. An answer that agrees with what the lock shows changes neither.
+
+Reports can also be lost for reasons that are no hub fault, so the next correction after each of these is not counted: the start of the entry (Home Assistant not running, or a reload), the link going down, the lock missing two state requests in a row, and the reachability check finding the lock unreachable. One mark on the lock covers all four; the next answer the lock takes clears it, except while the lock is unreachable, when a home hub answers from the state it holds.
+
+At a run of 3 (`MISSED_REPORTS_WARN`), the integration logs one warning, raises a repair issue (`reports_missed`) and turns `binary_sensor.<door>_lock_reports_late` on. Further corrections add nothing to the log. The next report logs one `info` line, deletes the issue and turns the sensor off. The lock itself stays available and shows what the answers say; the sensor and the repair only report. In nine days of three locks, healthy ones missed at most two reports in a row, and a hub that had stopped would have been caught at its third missed change. A lock that does not change gives no evidence, so the warning comes at the third missed change however long that takes.
+
+Each lock's run and last report are kept in Home Assistant's storage (`.storage/homekit_lock_sync.reports`, by subentry id), apart from the reachability storage, since a lock with no reachability check has no record there. It is read before the entities are added, so the sensor is right from the first moment after a restart or reload, and a lock still at 3 or more raises its repair again then, without a second warning. A restart neither adds to the run nor clears it. It is written only when a run or a last report changes; a removed lock's record goes at the next write, and the storage goes with the entry. Repair issues here are not persistent, so the issue is deleted when the entry unloads and raised again when it loads.
 
 ## The Apple side
 

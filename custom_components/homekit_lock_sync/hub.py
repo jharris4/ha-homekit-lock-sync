@@ -25,8 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -45,8 +47,10 @@ from .const import (
     DEFAULT_PING_TIMEOUT,
     DEFAULT_REACH_INTERVAL,
     DEFAULT_STATE_INTERVAL,
+    DOMAIN,
     ENTITY_PREFIX,
     GAP_AFTER_ANSWER,
+    MISSED_REPORTS_WARN,
     MISSES_UNAVAILABLE,
     QUIET_AFTER_MISS,
     RESET_BRIGHTNESS,
@@ -65,6 +69,17 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 type HomeKitSyncConfigEntry = ConfigEntry[Hub]
+
+# Each lock's run of missed reports and its last report, kept across restarts.
+REPORTS_STORAGE_KEY = f"{DOMAIN}.reports"
+REPORTS_STORAGE_VERSION = 1
+# Where the repair issue for a lock whose reports stopped sends the user.
+REPORTS_LEARN_MORE_URL = "https://github.com/jharris4/ha-homekit-lock-sync#troubleshooting"
+
+
+async def async_remove_reports(hass: HomeAssistant) -> None:
+    """Forget the locks' missed reports, with the entry."""
+    await Store(hass, REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY).async_remove()
 
 
 def brightness_to_pct(brightness: int) -> float:
@@ -200,6 +215,13 @@ class Hub:
         self._timeout_job = HassJob(
             self._on_answer_timeout, "homekit_lock_sync answer timeout", cancel_on_shutdown=True
         )
+        self._reports_store: Store[dict[str, Any]] = Store(
+            hass, REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY
+        )
+        # What the reports storage holds, by subentry id.
+        self._reports_saved: dict[str, dict[str, Any]] = {}
+        # The repair issues raised for locks whose changes arrive only as corrections.
+        self._report_issues: set[str] = set()
 
     # --- Life cycle ---------------------------------------------------------------------
 
@@ -209,6 +231,73 @@ class Hub:
         for lock in self.locks.values():
             for point in lock.own_points:
                 point.async_restore_early(self.hass)
+
+    async def async_load_reports(self) -> None:
+        """Take up each lock's run of missed reports and its last report, before the
+        locks start and the entities are added. A lock still at the warning raises its
+        repair again, with no second warning in the log. A removed lock's record goes."""
+        stored = await self._reports_store.async_load() or {}
+        self._reports_saved = dict(stored.get("locks", {}))
+        for lock in self.locks.values():
+            if (saved := self._reports_saved.get(lock.subentry_id)) is not None:
+                lock.restore_reports(saved)
+            if lock.reports_late:
+                _LOGGER.info(
+                    "%s: its changes were arriving only through state requests when Home"
+                    " Assistant last ran; the repair stays until a change arrives as a report",
+                    lock.name,
+                )
+                self.async_reports_late(lock)
+        await self._async_save_reports()
+
+    async def _async_save_reports(self) -> None:
+        """Write the reports storage if what it should hold has changed."""
+        current = {
+            subentry_id: stored
+            for subentry_id, lock in self.locks.items()
+            if (stored := lock.stored_reports()) is not None
+        }
+        if current != self._reports_saved:
+            self._reports_saved = current
+            await self._reports_store.async_save({"locks": current})
+
+    @callback
+    def async_reports_changed(self) -> None:
+        """A lock's run of missed reports or its last report changed."""
+        self.create_task(self._async_save_reports())
+
+    @staticmethod
+    def _reports_issue_id(lock: SyncedLock) -> str:
+        return f"reports_missed_{lock.subentry_id}"
+
+    @callback
+    def async_reports_late(self, lock: SyncedLock) -> None:
+        """Raise the repair for a lock whose changes arrive only as corrections."""
+        issue_id = self._reports_issue_id(lock)
+        self._report_issues.add(issue_id)
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            learn_more_url=REPORTS_LEARN_MORE_URL,
+            translation_key="reports_missed",
+            translation_placeholders={"name": lock.name, "count": str(MISSED_REPORTS_WARN)},
+        )
+
+    @callback
+    def async_reports_on_time(self, lock: SyncedLock) -> None:
+        """Delete the lock's repair: a change arrived as a report again."""
+        issue_id = self._reports_issue_id(lock)
+        if issue_id in self._report_issues:
+            self._report_issues.discard(issue_id)
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    def reports_issue_raised(self, lock: SyncedLock) -> bool:
+        """Whether the lock's repair is up."""
+        return self._reports_issue_id(lock) in self._report_issues
 
     @callback
     def async_start(self) -> None:
@@ -255,6 +344,10 @@ class Hub:
         self._current = None
         self._phase = Phase.IDLE
         self._listeners.clear()
+        # A lock may be gone after a reload; one still late raises its repair again when
+        # the entry loads.
+        while self._report_issues:
+            ir.async_delete_issue(self.hass, DOMAIN, self._report_issues.pop())
 
     def create_task(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Run coro as a task of this config entry."""
@@ -292,6 +385,9 @@ class Hub:
         self.link = up
         self._notify()
         for lock in self.locks.values():
+            if not up:
+                # The home hub calls each lock when the link comes back.
+                lock.reports_may_be_lost()
             lock.notify()
 
     # --- Schedules ----------------------------------------------------------------------

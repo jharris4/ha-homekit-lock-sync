@@ -489,6 +489,9 @@ class Pinger:
         if was is False and reach.reachable:
             _LOGGER.info("%s: answered a ping again; reachable", lock.name)
         elif was is not False and reach.reachable is False:
+            # A lock off the Thread network sends no reports; when it comes back, the
+            # home hub catches up through a state request.
+            lock.reports_may_be_lost()
             _LOGGER.warning(
                 "%s: no reply to a ping in %s checks in a row; unreachable, so the lock "
                 "is unavailable",

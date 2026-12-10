@@ -174,6 +174,13 @@ async def test_what_it_shows(
     assert (shed["homeclaw_id"], shed["homeclaw_id_in_apple_list"]) == ("**REDACTED**", True)
     assert porch["available"] is True and porch["is_locked"] is True
     assert porch["state_misses"] == 0 and porch["battery"] == 100
+    # The first answer corrected the porch's helper, which is not counted, and the
+    # integration writing the helper is no report.
+    for lock in (porch, shed):
+        assert lock["missed_reports"] == 0
+        assert lock["reports_may_be_lost"] is False
+        assert lock["last_report_at"] is None
+        assert lock["reports_missed_issue"] is False
     assert porch["switches"]["status"] == {
         "adopted": True,
         "domain": "input_boolean",

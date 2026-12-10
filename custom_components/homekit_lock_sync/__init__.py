@@ -20,7 +20,7 @@ from homeassistant.helpers.typing import ConfigType
 from .apple_locks import AppleLock, async_get_apple_locks
 from .command_key import CommandKey
 from .const import DOMAIN, RequestKind
-from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub
+from .hub import AnswerChannel, HomeKitSyncConfigEntry, Hub, async_remove_reports
 from .points import Point
 from .reachability import async_remove_stored
 from .rules import Bridged, LockSpec, build_apple_rules
@@ -162,6 +162,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) 
     entry.runtime_data = hub
     hub.async_restore_early()
     await hub.pinger.async_prepare()
+    await hub.async_load_reports()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     hub.async_start()
     entry.async_on_unload(hub.async_stop)
@@ -183,7 +184,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HomeKitSyncConfigEntry) -> None:
-    """Forget the list of locks in Apple Home and what the reachability checks found,
-    with the entry."""
+    """Forget the list of locks in Apple Home, what the reachability checks found and
+    the locks' missed reports, with the entry."""
     await (await async_get_apple_locks(hass)).async_remove()
     await async_remove_stored(hass)
+    await async_remove_reports(hass)

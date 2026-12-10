@@ -149,6 +149,10 @@ def _lock(lock: SyncedLock) -> dict[str, Any]:
         "battery": lock.battery,
         "battery_at": lock.battery_at,
         "battery_available": lock.battery_available,
+        "missed_reports": lock.missed_reports,
+        "reports_may_be_lost": lock._reports_may_be_lost,
+        "last_report_at": lock.last_report_at,
+        "reports_missed_issue": lock.hub.reports_issue_raised(lock),
         "switches": {
             "status": _point(lock.status),
             "jammed": _point(lock.jammed),

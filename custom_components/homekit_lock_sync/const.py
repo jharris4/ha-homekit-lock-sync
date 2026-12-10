@@ -69,6 +69,12 @@ MISSES_UNAVAILABLE: Final = 2
 # answer says the same. The lock is asked again at once at most this many times in a
 # row; after that it waits for the next round.
 CONFIRM_ASKS: Final = 3
+# A warning and a repair after this many changes of a lock in a row reached Home
+# Assistant only as corrections by a state answer, with no report from Apple between
+# them: a home hub has likely stopped getting the lock's notifications. In nine days of
+# three locks, healthy ones missed at most two reports in a row; a hub that had stopped
+# would have been caught at its third missed change.
+MISSED_REPORTS_WARN: Final = 3
 # A lock is unreachable after this many reachability checks in a row got no reply.
 FAILS_UNREACHABLE: Final = 2
 # A battery sensor goes unavailable after this many battery intervals without an answer.
