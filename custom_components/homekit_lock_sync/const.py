@@ -54,6 +54,10 @@ DEFAULT_PING_COUNT: Final = 3
 STARTUP_DELAY: Final = timedelta(seconds=90)
 # Pause after an answer before the next request.
 GAP_AFTER_ANSWER: Final = timedelta(seconds=2)
+# After a battery answer the next battery request waits this long; state requests do not.
+# A lock can answer twice, most likely when its level is near the edge of a band; a second
+# answer has come 3 s after the first. An answer can take 9 s.
+BATTERY_HOLD: Final = timedelta(seconds=15)
 # Pause after a request timed out, so a late answer is not credited to the next one.
 QUIET_AFTER_MISS: Final = timedelta(seconds=30)
 
@@ -65,8 +69,8 @@ SETTLE_TIME: Final = timedelta(seconds=1)
 
 # A lock goes unavailable after this many state requests in a row went unanswered.
 MISSES_UNAVAILABLE: Final = 2
-# A state answer that differs from what the lock shows changes nothing until a second
-# answer says the same. The lock is asked again at once at most this many times in a
+# An answer that differs from what the lock shows changes nothing until a second answer
+# says the same. The lock is asked again at once at most this many times in a
 # row; after that it waits for the next round.
 CONFIRM_ASKS: Final = 3
 # A warning and a repair after this many changes of a lock in a row reached Home

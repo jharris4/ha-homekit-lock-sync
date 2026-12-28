@@ -121,6 +121,7 @@ def _hub(hub: Hub, labels: dict[str, str]) -> dict[str, Any]:
         "phase": hub._phase.name.lower(),
         "current": request(hub._current) if hub._current is not None else None,
         "queue": [request(item) for item in hub._queue],
+        "battery_held": hub._battery_hold_timer is not None,
         "answer_dimmers": {
             kind.value: _dimmer(channel) for kind, channel in hub.channels.items()
         },
@@ -149,6 +150,8 @@ def _lock(lock: SyncedLock) -> dict[str, Any]:
         "battery": lock.battery,
         "battery_at": lock.battery_at,
         "battery_available": lock.battery_available,
+        "doubted_battery": lock._battery_doubt,
+        "battery_asked_again": lock._battery_asked_again,
         "missed_reports": lock.missed_reports,
         "reports_may_be_lost": lock._reports_may_be_lost,
         "last_report_at": lock.last_report_at,

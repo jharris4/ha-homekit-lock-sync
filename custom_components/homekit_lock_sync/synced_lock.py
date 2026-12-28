@@ -117,6 +117,11 @@ class SyncedLock:
         self.answered_since_start = False
         self.battery: int | None = None
         self.battery_at: datetime | None = None
+        # A battery answer that differed from what the sensor shows and waits for a
+        # second one that says the same, and how often in a row the lock has been asked
+        # again for it.
+        self._battery_doubt: int | None = None
+        self._battery_asked_again = 0
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[Callable[[], None]] = []
         self._command_timeout_job = HassJob(
@@ -760,11 +765,42 @@ class SyncedLock:
             _LOGGER.warning("%s: the status helper could not be written: %r", self.name, err)
 
     @callback
-    def apply_battery_answer(self, band: int) -> None:
-        """Take a battery answer."""
+    def apply_battery_answer(self, band: int) -> bool:
+        """A battery answer was credited to this lock. Return True when the lock is to
+        be asked again, once battery requests are no longer held back.
+
+        As with a state answer, one that differs from what the sensor shows, the first
+        one ever included, is taken only when the next one says the same.
+        """
+        if band not in (self.battery, self._battery_doubt):
+            if self._battery_asked_again >= CONFIRM_ASKS:
+                _LOGGER.info(
+                    "%s: battery answers still differ after asking %s times in a row;"
+                    " left until the next round",
+                    self.name,
+                    CONFIRM_ASKS + 1,
+                )
+                self._drop_battery_doubt()
+                return False
+            self._battery_doubt = band
+            self._battery_asked_again += 1
+            _LOGGER.info(
+                "%s: battery answer %s %% differs from what the sensor shows; asking again",
+                self.name,
+                band,
+            )
+            return True
+        self._drop_battery_doubt()
         self.battery = band
         self.battery_at = dt_util.utcnow()
         self.notify()
+        return False
+
+    @callback
+    def _drop_battery_doubt(self) -> None:
+        """The next round is hours away, so a kept answer is not carried over to it."""
+        self._battery_doubt = None
+        self._battery_asked_again = 0
 
     @callback
     def record_miss(self, kind: RequestKind) -> bool:
@@ -776,6 +812,7 @@ class SyncedLock:
         """
         if kind is not RequestKind.STATE:
             _LOGGER.info("%s: battery request not answered", self.name)
+            self._drop_battery_doubt()
             return False
         self.state_misses += 1
         if self.state_misses == MISSES_UNAVAILABLE:

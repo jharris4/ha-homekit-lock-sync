@@ -174,6 +174,7 @@ async def test_what_it_shows(
     assert (shed["homeclaw_id"], shed["homeclaw_id_in_apple_list"]) == ("**REDACTED**", True)
     assert porch["available"] is True and porch["is_locked"] is True
     assert porch["state_misses"] == 0 and porch["battery"] == 100
+    assert porch["doubted_battery"] is None and porch["battery_asked_again"] == 0
     # The first answer corrected the porch's helper, which is not counted, and the
     # integration writing the helper is no report.
     for lock in (porch, shed):
@@ -230,6 +231,7 @@ async def test_what_it_shows(
     hub = data["hub"]
     assert hub["link"] is True and hub["last_sync"] is not None
     assert hub["phase"] in ("idle", "gap")
+    assert hub["battery_held"] is False
     assert hub["answer_dimmers"]["state"]["entity_id_as_expected"] is True
     assert hub["reachability"] == {
         "can_ping": True,

@@ -8,11 +8,12 @@ TV is running rules, which is the heartbeat.
 
 Nothing in an answer says which lock it is for, so an answer can be credited to the
 wrong lock: one that comes very late, a second one from a leftover rule set, one that
-follows a request switch turned on from outside, or a value something else wrote. Three
-things keep that from showing a false state. A brightness that is no answer value is
-ignored. A request switch turned on by anything but the poller is turned off again. And
-a lock takes a state answer that differs from what it shows only once a second answer
-says the same (synced_lock.py).
+follows a request switch turned on from outside, or a value something else wrote. Four
+things keep that from showing a false state or battery. A brightness that is no answer
+value is ignored. A request switch turned on by anything but the poller is turned off
+again. A lock takes an answer that differs from what it shows only once a second answer
+says the same (synced_lock.py). And after a battery answer the next battery request is
+held back for a while, so a second answer to the first one finds nothing asked.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     BATTERY_BANDS,
+    BATTERY_HOLD,
     CONF_ANSWER_TIMEOUT,
     CONF_BATTERY_INTERVAL,
     CONF_COMMAND_TIMEOUT,
@@ -205,6 +207,8 @@ class Hub:
         self._current: tuple[str, RequestKind] | None = None
         self._phase = Phase.IDLE
         self._phase_timer: CALLBACK_TYPE | None = None
+        # Runs while battery requests are held back after a battery answer.
+        self._battery_hold_timer: CALLBACK_TYPE | None = None
         # Set while the poller turns a request switch on.
         self._asking = False
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -214,6 +218,11 @@ class Hub:
         )
         self._timeout_job = HassJob(
             self._on_answer_timeout, "homekit_lock_sync answer timeout", cancel_on_shutdown=True
+        )
+        self._battery_hold_job = HassJob(
+            self._on_battery_hold_end,
+            "homekit_lock_sync battery hold end",
+            cancel_on_shutdown=True,
         )
         self._reports_store: Store[dict[str, Any]] = Store(
             hass, REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY
@@ -335,6 +344,7 @@ class Hub:
     def async_stop(self) -> None:
         """Cancel every timer and listener."""
         self._cancel_phase_timer()
+        self._cancel_battery_hold()
         self.pinger.async_stop()
         while self._unsubs:
             self._unsubs.pop()()
@@ -448,12 +458,26 @@ class Hub:
             self._start_next()
 
     @callback
+    def _next_item(self) -> tuple[str, RequestKind] | None:
+        """The first queued request that may start now: battery requests are passed over
+        while they are held back, and the end of the hold starts them."""
+        return next(
+            (
+                item
+                for item in self._queue
+                if item[1] is not RequestKind.BATTERY or self._battery_hold_timer is None
+            ),
+            None,
+        )
+
+    @callback
     def _start_next(self, _now: datetime | None = None) -> None:
         self._phase_timer = None
         self._current = None
         self._phase = Phase.IDLE
-        while self._queue:
-            subentry_id, kind = self._queue.pop(0)
+        while (item := self._next_item()) is not None:
+            self._queue.remove(item)
+            subentry_id, kind = item
             if (lock := self.locks.get(subentry_id)) is not None:
                 break
         else:
@@ -483,7 +507,7 @@ class Hub:
         A request rule on the Apple side has no condition on who asked. If the home hub
         saw the switch on, it answers all the same, and that answer is credited to
         whichever lock is being asked just then. What keeps it from showing a false
-        state is that a lock takes a differing state answer only when a second one
+        state or battery is that a lock takes a differing answer only when a second one
         agrees.
         """
         point = lock.request_point(kind)
@@ -527,9 +551,25 @@ class Hub:
             if lock.apply_state_answer(state):
                 self._ask_again(current)
         elif band is not None:
-            lock.apply_battery_answer(band)
+            if lock.apply_battery_answer(band):
+                self._ask_again(current)
+            self._cancel_battery_hold()
+            self._battery_hold_timer = async_call_later(
+                self.hass, BATTERY_HOLD, self._battery_hold_job
+            )
         self._phase = Phase.GAP
         self._phase_timer = async_call_later(self.hass, GAP_AFTER_ANSWER, self._next_job)
+
+    @callback
+    def _on_battery_hold_end(self, _now: datetime) -> None:
+        self._battery_hold_timer = None
+        self._start_if_idle()
+
+    @callback
+    def _cancel_battery_hold(self) -> None:
+        if self._battery_hold_timer is not None:
+            self._battery_hold_timer()
+            self._battery_hold_timer = None
 
     @callback
     def _on_answer_timeout(self, _now: datetime) -> None:
@@ -550,7 +590,7 @@ class Hub:
     @callback
     def _ask_again(self, item: tuple[str, RequestKind]) -> None:
         """Make the request that just ended the next one: after the pause that follows
-        an answer, or the quiet wait that follows a miss."""
+        an answer (for battery, the hold), or the quiet wait that follows a miss."""
         if item not in self._queue:
             self._queue.insert(0, item)
 

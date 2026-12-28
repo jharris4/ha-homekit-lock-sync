@@ -84,7 +84,8 @@ async def test_first_requests_after_start(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, fake_apple
 ) -> None:
     """State for every lock 90 s after start, then battery for each lock after its first
-    state answer, one at a time with a 2 s gap after each answer."""
+    state answer, one at a time with a 2 s gap after each answer. A first battery answer
+    needs a second one, and battery requests are 15 s apart."""
     _known(hass, front=True, gate=False)
     await _two_locks(hass)
     apple = fake_apple(FakeLock("front_door", locked=True), FakeLock("side_gate", locked=False))
@@ -98,7 +99,16 @@ async def test_first_requests_after_start(
     await advance(hass, freezer, 1)
     assert apple.requests() == [FRONT_STATE, GATE_STATE]
     await advance(hass, freezer, 10)
-    assert apple.requests() == [FRONT_STATE, GATE_STATE, FRONT_BATTERY, GATE_BATTERY]
+    assert apple.requests() == [FRONT_STATE, GATE_STATE, FRONT_BATTERY]
+    await advance(hass, freezer, 45)
+    assert apple.requests() == [
+        FRONT_STATE,
+        GATE_STATE,
+        FRONT_BATTERY,
+        FRONT_BATTERY,
+        GATE_BATTERY,
+        GATE_BATTERY,
+    ]
 
     assert hass.states.get("lock.front_door_lock").state == "locked"
     assert hass.states.get("lock.side_gate_lock").state == "unlocked"
@@ -116,7 +126,7 @@ async def test_one_request_at_a_time_and_reset_first(
     _known(hass, front=True, gate=True)
     await _two_locks(hass)
     apple = fake_apple(FakeLock("front_door"), FakeLock("side_gate"))
-    await advance(hass, freezer, 100)
+    await advance(hass, freezer, 150)
 
     on: set[str] = set()
     last_light: dict[str, list] = {"state": [], "battery": []}
@@ -133,7 +143,7 @@ async def test_one_request_at_a_time_and_reset_first(
                 assert last_light[kind][-2:] == [("on", 3), ("off", None)]
             else:
                 on.discard(entity_id)
-    assert len(apple.requests()) == 4
+    assert len(apple.requests()) == 6
 
 
 async def test_timeout_then_quiet_wait(
@@ -331,15 +341,16 @@ async def test_state_interval(
     _known(hass, front=True)
     await setup_entry(hass, lock_subentry("Front Door"))
     apple = fake_apple(FakeLock("front_door", locked=True))
-    await advance(hass, freezer, 100)
-    assert apple.requests() == [FRONT_STATE, FRONT_BATTERY]
+    await advance(hass, freezer, 110)
+    start = [FRONT_STATE, FRONT_BATTERY, FRONT_BATTERY]
+    assert apple.requests() == start
     apple.locks["front_door"].locked = False
-    await advance(hass, freezer, 15 * 60 - 100 - 1, step=30)
-    assert apple.requests() == [FRONT_STATE, FRONT_BATTERY]
+    await advance(hass, freezer, 15 * 60 - 110 - 1, step=30)
+    assert apple.requests() == start
     assert hass.states.get("lock.front_door_lock").state == "locked"
     await advance(hass, freezer, 5)
     # A missed event is corrected at the next round, once a second answer says the same.
-    assert apple.requests() == [FRONT_STATE, FRONT_BATTERY, FRONT_STATE, FRONT_STATE]
+    assert apple.requests() == [*start, FRONT_STATE, FRONT_STATE]
     assert hass.states.get("lock.front_door_lock").state == "unlocked"
 
 
@@ -351,7 +362,7 @@ async def test_state_interval_option(
     await setup_entry(hass, lock_subentry("Front Door"), options={"state_interval": 5})
     apple = fake_apple(FakeLock("front_door"))
     await advance(hass, freezer, 5 * 60 + 5, step=5)
-    assert apple.requests() == [FRONT_STATE, FRONT_BATTERY, FRONT_STATE]
+    assert apple.requests() == [FRONT_STATE, FRONT_BATTERY, FRONT_BATTERY, FRONT_STATE]
 
 
 async def test_missed_once_twice_link_down_and_back(
@@ -410,13 +421,13 @@ async def test_command_timeout_requests_state_for_that_lock(
     apple = fake_apple(
         FakeLock("front_door", obeys=False, locked=False), FakeLock("side_gate")
     )
-    await advance(hass, freezer, 100)
-    assert len(apple.requests()) == 4
+    await advance(hass, freezer, 150)
+    assert len(apple.requests()) == 6
     await hass.services.async_call(
         "lock", "lock", {"entity_id": "lock.front_door_lock"}, blocking=True
     )
     await advance(hass, freezer, 21)
-    assert apple.requests()[4:] == [FRONT_STATE]
+    assert apple.requests()[6:] == [FRONT_STATE]
 
 
 # --- A second answer before a change ------------------------------------------------------
@@ -438,7 +449,6 @@ async def test_first_start_asks_each_lock_twice(
         GATE_STATE,
         GATE_STATE,
         FRONT_BATTERY,
-        GATE_BATTERY,
     ]
     assert hass.states.get(FRONT).state == "locked"
     assert hass.states.get(GATE).state == "unlocked"
@@ -615,13 +625,13 @@ async def test_second_answer_missed_asks_again_then_unavailable(
     assert hass.states.get(FRONT).state == "unavailable"
     assert "Front Door: 2 state requests in a row not answered" in caplog.text
     # No third request in a row: the other lock is next, and the link stays up.
-    await advance(hass, freezer, 40)
+    await advance(hass, freezer, 60)
     assert apple.requests()[3:5] == [GATE_STATE, GATE_BATTERY]
     assert hass.states.get(LINK).state == "on"
 
     front.reachable = True
     asked = len(apple.requests())
-    await advance(hass, freezer, 15 * 60 - 222 + 1, step=30)
+    await advance(hass, freezer, 15 * 60 - 242 + 1, step=30)
     assert apple.requests()[asked:] == [FRONT_STATE]
     assert hass.states.get(FRONT).state == "unlocked"
     assert seen == ["unavailable", "unlocked"]
@@ -697,7 +707,7 @@ async def test_request_switch_turned_on_from_outside_while_idle(
     _known(hass, front=True, gate=False)
     await _two_locks(hass)
     apple = fake_apple(FakeLock("front_door", locked=True), FakeLock("side_gate", locked=False))
-    await advance(hass, freezer, 120)
+    await advance(hass, freezer, 150)
     asked = len(apple.requests())
     for request, kind in ((FRONT_STATE, "state"), (FRONT_BATTERY, "battery")):
         await hass.services.async_call(

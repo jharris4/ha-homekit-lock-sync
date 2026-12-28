@@ -59,7 +59,7 @@ When a lock adopts a helper, the integration's own switches it no longer has (an
 1. Reset the answer dimmer: set it to brightness 3 of 255 (1 %), then off. HomeKit Bridge keeps a light's last brightness while it is off, so turning it off alone would leave the previous answer in Apple's copy; at 1 %, which no answer uses, every answer is a change.
 2. Start the answer timeout (30 s by default), then turn the lock's request switch on.
 3. The first answer value written to the answer dimmer is the answer, credited to the lock that was asked. A brightness that is no answer value is ignored with a warning, and the request keeps waiting.
-4. Turn the request switch off, wait 2 s, take the next request.
+4. Turn the request switch off, wait 2 s, take the next request. After a battery answer the next battery request waits 15 s; state requests go ahead of it.
 
 With no answer before the timeout, the lock gets a miss, and the poller waits a further 30 s so a late answer is not credited to the next lock. A brightness written while nothing is asked is ignored with a warning.
 
@@ -92,13 +92,17 @@ So a state answer changes what a lock shows only when a second one agrees (`sync
 
 A request switch turned on by anything but the poller is turned off again, with a warning, and nothing is asked. Unlike a command rule, a request rule has no key: if the home hub saw the switch on, it answers all the same. That answer is dropped when nothing is asked and otherwise credited to the lock being asked, where the rule above applies.
 
-A battery answer is taken as it comes; a miscredited one shows a wrong band until the next battery request.
+Battery answers follow the same rule, with these differences:
+
+- A lock can answer twice, a few seconds apart; most likely its level is near the edge of a band and moves between two of its rules being checked. If the next lock were asked 2 s after the first answer, the second one could be credited to that lock and its own answer to the one after, so that two locks show each other's battery. That is what the 15 s wait is for: a second answer then finds nothing asked and is ignored with a warning.
+- An answer that differs from what the sensor shows, a new lock's first one included, is taken when the next one, asked for after those 15 s, says the same.
+- The lock is asked again at most three times in a row. After that, or when the second request is missed, the kept answer is dropped and the sensor keeps what it showed until the next battery interval.
 
 ## Availability
 
 - **The link** is unknown until the first answer, goes off when every lock has missed two state requests in a row, and comes back with one answer.
 - **A lock** goes unavailable when the link is down, when it has missed two state requests in a row while another lock answered, or when its reachability check finds it unreachable, which it can only do for a lock that has answered a ping before.
-- **A battery sensor** goes unavailable after three battery intervals with no answer.
+- **A battery sensor** goes unavailable after three battery intervals in which no answer was taken.
 
 A missed request rarely means a dead lock: the home hubs answer from the state they hold, even for a lock with its batteries out, and even after Apple Home has marked it unreachable. The misses catch a home hub that has stopped running rules. The ping catches a lock that has gone off the Thread network.
 

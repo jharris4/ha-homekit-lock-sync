@@ -779,7 +779,7 @@ async def test_restore_across_restart(
     lock shows the restored state before the first sync."""
     entry = await setup_entry(hass, lock_subentry("Front Door"))
     apple = FakeApple(hass, FakeLock("front_door", locked=True, battery=57))
-    await advance(hass, freezer, 95)
+    await advance(hass, freezer, 110)
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get("sensor.front_door_lock_battery").state == "60"
     last_sync = hass.states.get("sensor.homekit_lock_sync_last_sync").state
